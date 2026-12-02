@@ -129,9 +129,9 @@ done
 # signing needs that session's keychain), never as a LaunchDaemon, and records its path.
 home=$FIXTURE/macos-scope-ok; service=com.suminwell.github-runner.1001.x64
 agent=$home/LaunchAgents/$service.plist
-assert plutil -lint "$agent"
-assert test "$(plutil -extract LimitLoadToSessionType raw -o - "$agent")" = Aqua
-if plutil -extract UserName raw -o - "$agent" >/dev/null 2>&1; then echo 'The agent must not name a user' >&2; exit 1; fi
+# Plain-text checks: this suite also runs on Linux, which has no plutil.
+assert grep -Fq '<key>LimitLoadToSessionType</key><string>Aqua</string>' "$agent"
+if grep -Fq '<key>UserName</key>' "$agent"; then echo 'The agent must not name a user' >&2; exit 1; fi
 assert jq -e --arg path "$agent" '.launch_agent == $path' "$home/macos/conf/settings.json"
 assert grep -q "^launchctl bootstrap gui/1001 $agent$" "$home/host-calls"
 if grep -q "LaunchDaemons/$service.plist" "$home/host-calls"; then echo 'Installed the service as a LaunchDaemon' >&2; exit 1; fi
