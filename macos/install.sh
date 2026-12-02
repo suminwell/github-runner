@@ -14,13 +14,17 @@ sha256_file() { shasum -a 256 "$1" | awk '{print $1}'; }
 step() { printf '==> %s\n' "$*"; }
 xml() { printf '%s' "$1" | sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 # Interactive: launchd applies no background CPU/IO throttling to the runner and its jobs.
+# A LaunchAgent in the user's Aqua (GUI login) session: jobs that sign code, such as iOS
+# builds, need the login session's keychain and trust services, which a LaunchDaemon
+# running as the user does not get. $2 (the user) is kept for callers; the agent's
+# domain already identifies it.
 launchd_plist() {
     cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>$(xml "$1")</string>
-<key>UserName</key><string>$(xml "$2")</string>
+<key>LimitLoadToSessionType</key><string>Aqua</string>
 <key>ProgramArguments</key><array><string>/bin/bash</string><string>$(xml "$5/bin/service.sh")</string></array>
 <key>WorkingDirectory</key><string>$(xml "$5")</string>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>AbandonProcessGroup</key><false/>
@@ -83,13 +87,37 @@ detect_architecture() {
     # A Rosetta shell reports x86_64 on Apple silicon.
     if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || :)" = 1 ]; then arch=arm64; fi
 }
+launch_agents_dir() { printf '%s\n' "${LOCAL_RUNNER_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}"; }
+owns_definition() {
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$1")" = "$root/bin/service.sh" ] || { echo 'Another installation owns this service name.' >&2; exit 1; }
+}
+# Stops this installation's service. Earlier versions installed a LaunchDaemon; it is
+# removed so the LaunchAgent that replaces it never runs alongside it.
 stop_installed_service() {
     service_name=com.suminwell.github-runner.$(id -u).$arch
-    definition_path=/Library/LaunchDaemons/$service_name.plist
-    [ -f "$definition_path" ] || return 0
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$definition_path")" = "$root/bin/service.sh" ] || { echo 'Another installation owns this service name.' >&2; exit 1; }
-    sudo launchctl bootout "system/$service_name" 2>/dev/null || :
-    sudo launchctl disable "system/$service_name"
+    legacy_definition=/Library/LaunchDaemons/$service_name.plist
+    agent_definition=$(launch_agents_dir)/$service_name.plist
+    if [ -f "$legacy_definition" ]; then
+        owns_definition "$legacy_definition"
+        sudo launchctl bootout "system/$service_name" 2>/dev/null || :
+        sudo launchctl disable "system/$service_name" 2>/dev/null || :
+        sudo rm -f "$legacy_definition"
+    fi
+    if [ -f "$agent_definition" ]; then
+        owns_definition "$agent_definition"
+        launchctl bootout "gui/$(id -u)/$service_name" 2>/dev/null || :
+        launchctl disable "gui/$(id -u)/$service_name"
+    fi
+}
+# The agent only runs while the user is logged in; say so when nothing logs in on boot.
+login_session_notice() {
+    auto_login=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || :)
+    [ "$auto_login" != "$1" ] || return 0
+    printf 'Note: the runner service runs in %s'"'"'s login session. Turn on automatic login for %s\n' "$1" "$1"
+    printf '(System Settings > Users & Groups) so it starts after a restart without anyone logging in.\n'
+    if [ "$(fdesetup isactive 2>/dev/null || :)" = true ]; then
+        printf 'FileVault is on, which prevents automatic login; someone must log in after each restart.\n'
+    fi
 }
 initialize_install_settings() {
     [ ! -f "$root/conf/settings.json" ] || return 0
@@ -222,16 +250,24 @@ install_main() {
     user=$(id -un); user_id=$(id -u)
     definition=$(mktemp)
     service_name=com.suminwell.github-runner.$user_id.$arch
-    step "Installing and starting $service_name"
+    agents=$(launch_agents_dir)
+    agent_definition=$agents/$service_name.plist
+    step "Installing and starting $service_name in $user's login session"
     launchd_plist "$service_name" "$user" "$HOME" "$PATH" "$root" > "$definition"
-    sudo launchctl bootout "system/$service_name" 2>/dev/null || :
-    sudo install -o root -g wheel -m 644 "$definition" "/Library/LaunchDaemons/$service_name.plist"
-    if [ -f "$root/conf/stopped" ]; then sudo launchctl disable "system/$service_name";
+    mkdir -p "$agents"
+    launchctl bootout "gui/$user_id/$service_name" 2>/dev/null || :
+    install -m 644 "$definition" "$agent_definition"
+    "$jq_path" --arg path "$agent_definition" '.launch_agent=$path' "$root/conf/settings.json" > "$root/conf/settings.new"
+    mv "$root/conf/settings.new" "$root/conf/settings.json"
+    if [ -f "$root/conf/stopped" ]; then launchctl disable "gui/$user_id/$service_name";
     else
-        sudo launchctl enable "system/$service_name"
-        sudo launchctl bootstrap system "/Library/LaunchDaemons/$service_name.plist"
-        sudo launchctl print "system/$service_name" >/dev/null
+        launchctl enable "gui/$user_id/$service_name"
+        # Without a GUI login (for example an SSH-only session) the agent cannot load
+        # yet; launchd starts it at the user's next login.
+        if launchctl bootstrap "gui/$user_id" "$agent_definition" && launchctl print "gui/$user_id/$service_name" >/dev/null; then :
+        else printf 'The service starts when %s logs in to this Mac (no login session is active now).\n' "$user"; fi
     fi
+    login_session_notice "$user"
     # The guard runs even while the service is stopped, so ghr start needs no sudo for it.
     if [ "$prevent_sleep" = true ]; then
         awake_guard install

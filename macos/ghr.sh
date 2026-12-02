@@ -38,7 +38,17 @@ install_cli() {
 service_identity() {
     OWNER_UID=$("$JQ" -er '.owner_uid' "$ROOT/conf/settings.json") || return 1
     safe_id "$OWNER_UID" || return 1
-    SERVICE_NAME=com.suminwell.github-runner.$OWNER_UID.$ARCH; DEFINITION=$LAUNCH_DAEMONS/$SERVICE_NAME.plist
+    SERVICE_NAME=com.suminwell.github-runner.$OWNER_UID.$ARCH
+    LEGACY_DEFINITION=$LAUNCH_DAEMONS/$SERVICE_NAME.plist
+    # Current installs run as a LaunchAgent in the owner's login session; an install not
+    # yet re-run still has the LaunchDaemon, which keeps working until then.
+    DEFINITION=$("$JQ" -r '.launch_agent // empty' "$ROOT/conf/settings.json")
+    if [ -n "$DEFINITION" ] && [ -f "$DEFINITION" ]; then DOMAIN=gui/$OWNER_UID; SERVICE=gui/$OWNER_UID/$SERVICE_NAME
+    else DEFINITION=$LEGACY_DEFINITION; DOMAIN=system; SERVICE=system/$SERVICE_NAME; fi
+}
+# The owner manages its own agent; root (sudo ghr) may manage it and the legacy daemon.
+service_control() {
+    if [ "$DOMAIN" = system ] || [ "$(id -u)" != "$OWNER_UID" ]; then privileged launchctl "$@"; else launchctl "$@"; fi
 }
 native_service() {
     local action=$1
@@ -47,16 +57,23 @@ native_service() {
         [ "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$DEFINITION")" = "$ROOT/bin/service.sh" ] || { printf 'Another installation owns %s\n' "$SERVICE_NAME" >&2; return 1; }
         if [ "$action" = start ]; then
             step "Starting service $SERVICE_NAME"
-            privileged launchctl enable "system/$SERVICE_NAME" || return 1
-            if ! privileged launchctl print "system/$SERVICE_NAME" >/dev/null 2>&1; then privileged launchctl bootstrap system "$DEFINITION" || return 1; fi
-            privileged launchctl kickstart "system/$SERVICE_NAME"; return $?
+            service_control enable "$SERVICE" || return 1
+            if ! service_control print "$SERVICE" >/dev/null 2>&1; then
+                service_control bootstrap "$DOMAIN" "$DEFINITION" || {
+                    [ "$DOMAIN" = system ] || printf 'No login session for this user is active; the service starts at the next login.\n' >&2
+                    return 1; }
+            fi
+            service_control kickstart "$SERVICE"; return $?
         fi
         if [ "$action" = stop ]; then step "Stopping service $SERVICE_NAME (a running job gets time to finish)"
         else step "Removing service $SERVICE_NAME"; fi
-        privileged launchctl disable "system/$SERVICE_NAME" || return 1
-        if privileged launchctl print "system/$SERVICE_NAME" >/dev/null 2>&1; then privileged launchctl bootout "system/$SERVICE_NAME" || return 1; fi
+        service_control disable "$SERVICE" || return 1
+        if service_control print "$SERVICE" >/dev/null 2>&1; then service_control bootout "$SERVICE" || return 1; fi
     elif [ "$action" = start ]; then printf 'Service definition missing; re-run the installer.\n' >&2; return 1; fi
-    if [ "$action" = remove ]; then privileged rm -f "$DEFINITION" && remove_awake_guard || return 1; fi
+    if [ "$action" = remove ]; then
+        if [ "$DOMAIN" = system ]; then privileged rm -f "$DEFINITION" || return 1; else rm -f "$DEFINITION" || return 1; fi
+        remove_awake_guard || return 1
+    fi
 }
 # Stop the awake guard, give sleep back unless another installation still holds it, and
 # delete the guard. Its own TERM handler releases too; the explicit release covers a guard
