@@ -95,6 +95,7 @@ INSTALL
         launchd_plist com.example.check "$(id -un)" "$HOME" "$PATH" "$root" > "$FIXTURE/unit-check.plist"
         assert plutil -lint "$FIXTURE/unit-check.plist"
         assert test "$(plutil -extract WorkingDirectory raw -o - "$FIXTURE/unit-check.plist")" = "$root"
+        assert test "$(plutil -extract LimitLoadToSessionType raw -o - "$FIXTURE/unit-check.plist")" = Aqua
     fi
 )
 # Half of 6 CPUs: up to 3 runners per organization, whatever machine runs the tests.

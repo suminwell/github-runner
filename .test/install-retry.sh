@@ -23,6 +23,12 @@ sudo() {
     if [ "$1" = install ] && [ "$2" = -m ]; then cp "$4" "$INSTALL_HOME/unit-${5##*/}"; fi
 }
 stop_installed_service() { printf 'stop\n' >> "$INSTALL_HOME/host-calls"; }
+# macOS: the service is a LaunchAgent managed without sudo; record its launchctl calls
+# and keep its definition in the fixture instead of ~/Library/LaunchAgents.
+launchctl() { printf 'launchctl %s\n' "$*" >> "$INSTALL_HOME/host-calls"; }
+defaults() { return 1; }
+fdesetup() { echo false; }
+export LOCAL_RUNNER_LAUNCH_AGENTS="$INSTALL_HOME/LaunchAgents"
 # Only the systemd-presence predicate is simulated; no host service is touched.
 [() {
     if builtin [ "$#" -eq 3 ] && builtin [ "$1" = -d ] && builtin [ "$2" = /run/systemd/system ]; then return 0; fi
@@ -119,6 +125,17 @@ for target in linux macos; do
     run_install "$target" none "$home" "$FIXTURE/scope-$target" 0
     assert test ! -e "$home/$target/conf/backoff/42"
 done
+# macOS installs the runner service as a LaunchAgent in the user's login session (code
+# signing needs that session's keychain), never as a LaunchDaemon, and records its path.
+home=$FIXTURE/macos-scope-ok; service=com.suminwell.github-runner.1001.x64
+agent=$home/LaunchAgents/$service.plist
+# Plain-text checks: this suite also runs on Linux, which has no plutil.
+assert grep -Fq '<key>LimitLoadToSessionType</key><string>Aqua</string>' "$agent"
+if grep -Fq '<key>UserName</key>' "$agent"; then echo 'The agent must not name a user' >&2; exit 1; fi
+assert jq -e --arg path "$agent" '.launch_agent == $path' "$home/macos/conf/settings.json"
+assert grep -q "^launchctl bootstrap gui/1001 $agent$" "$home/host-calls"
+if grep -q "LaunchDaemons/$service.plist" "$home/host-calls"; then echo 'Installed the service as a LaunchDaemon' >&2; exit 1; fi
+assert grep -q 'Turn on automatic login' "$home/output"
 # macOS installs the root sleep guard from a root-owned copy by default, keeps the choice
 # on re-runs, and removes it (releasing sleep) when LOCAL_RUNNER_PREVENT_SLEEP=no.
 home=$FIXTURE/macos-scope-ok; guard=com.suminwell.github-runner.1001.x64.awake

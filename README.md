@@ -22,10 +22,18 @@ irm https://raw.githubusercontent.com/suminwell/github-runner/main/install.ps1 |
 | --- | --- | --- |
 | Linux 普通用户 | `~/.local/share/github-runner/linux` | systemd 系统服务，以安装用户运行 |
 | Linux root | `/opt/github-runner/linux` | systemd 系统服务，以专用普通账户 `ghrunner` 运行 |
-| macOS | `~/.local/share/github-runner/macos` | LaunchDaemon，以安装用户运行 |
+| macOS | `~/.local/share/github-runner/macos` | 用户 LaunchAgent，在安装用户的登录会话（Aqua）中运行；需开启该用户的自动登录 |
 | Windows | `C:\ProgramData\local-github-runner\windows` | 计划任务，以 LocalService 运行 |
 
 安装器自动安装或更新 GitHub CLI `gh`（最低 2.62），缺少登录时引导授权，然后下载官方 Actions Runner、校验 SHA-256、配置开机启动。下载失败或取消登录后可直接重试，保留首次安装时的数据目录选择。Linux/macOS 缺少 `jq` 时通过系统包管理器或 Homebrew 安装；Linux 同时安装官方 Runner 所需系统依赖。
+
+macOS 的管理服务装成该用户的 LaunchAgent，运行在用户的登录会话里，而不是系统级的 LaunchDaemon。原因是 iOS 构建等需要签名的任务依赖登录会话里的钥匙串和证书信任服务：LaunchDaemon 即使以该用户身份运行，也拿不到这些服务，导致导入的签名证书被判无效、Xcode 找不到签名身份。
+
+- **锁屏不影响**：锁屏后登录会话仍在，runner 照常接任务；只有注销或重启后无人登录时才会停止。
+- **重启后自动恢复**：请为安装用户开启自动登录（系统设置 → 用户与群组 → 自动登录，需输入一次该用户密码）。FileVault 开启时无法自动登录，每次重启后需要有人登录一次。安装器会检查这两项并给出提示。
+- **通过 SSH 安装**：如果安装时没有图形登录会话，服务会在该用户下次登录时自动启动。
+- **从旧版本升级**：重新运行安装命令，会自动停止并删除旧的 LaunchDaemon。`ghr` 对尚未重装的旧安装仍按 LaunchDaemon 管理。
+- **防休眠守护**（`.awake`）仍是 root 守护进程，不受影响。
 
 首次安装需要 GitHub 授权、Unix 普通用户的 sudo 权限或 Windows 管理员权限；Linux root 安装无需 sudo。无交互输入时使用默认安装目录；也可设置 `LOCAL_RUNNER_HOME` 跳过目录询问，安装器会追加平台名。重复安装会保留已有配置、编号和数据。
 
