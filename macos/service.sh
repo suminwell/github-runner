@@ -119,16 +119,39 @@ redacted_last_line() {
     [ -z "$secret" ] || text=${text//"$secret"/***}
     printf '%s\n' "$text" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c 1-300
 }
+# A dropped connection or a GitHub gateway error, common on unstable routes to GitHub.
+TRANSIENT_GITHUB_ERROR=': EOF$|unexpected EOF|connection reset|TLS handshake timeout|i/o timeout|deadline exceeded|HTTP 50[234]'
+# True unless the request names a method other than GET.
+api_reads() {
+    local argument previous=
+    for argument in "$@"; do
+        [ "$previous" != --method ] && [ "$previous" != -X ] || [ "$argument" = GET ] || return 1
+        previous=$argument
+    done
+}
 api() {
-    local error status token
+    local error output status token attempt=1
     token=$(cat "$ROOT/conf/github-token") || return 1
     error=$(mktemp "$ROOT/conf/api-error.XXXXXX") || return 1
-    # The token reaches gh through the environment only, never through argv.
-    GH_TOKEN=$token GH_HOST=github.com GH_PROMPT_DISABLED=1 with_timeout 120 "$GH" api --hostname github.com "$@" 2> "$error"
-    status=$?
+    if api_reads "$@"; then
+        # Reads are retried after a transient failure; only the last attempt's output is
+        # printed. A write is sent once: it may already have reached GitHub.
+        output=$(mktemp "$ROOT/conf/api-output.XXXXXX") || { rm -f "$error"; return 1; }
+        while :; do
+            # The token reaches gh through the environment only, never through argv.
+            GH_TOKEN=$token GH_HOST=github.com GH_PROMPT_DISABLED=1 with_timeout 120 "$GH" api --hostname github.com "$@" > "$output" 2> "$error"
+            status=$?
+            [ "$status" -ne 0 ] && [ "$attempt" -lt 3 ] && grep -Eq "$TRANSIENT_GITHUB_ERROR" "$error" || break
+            sleep $((attempt * 2)); attempt=$((attempt + 1))
+        done
+        cat "$output"; rm -f "$output"
+    else
+        GH_TOKEN=$token GH_HOST=github.com GH_PROMPT_DISABLED=1 with_timeout 120 "$GH" api --hostname github.com "$@" 2> "$error"
+        status=$?
+    fi
     # The manager's stderr is the service log.
     if [ "$status" -ne 0 ]; then
-        printf '%s gh api %s failed (exit %s): %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${1%%\?*}" "$status" "$(redacted_last_line "$(cat "$error")" "$token")" >&2
+        printf '%s gh api %s failed (exit %s, attempt %s): %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${1%%\?*}" "$status" "$attempt" "$(redacted_last_line "$(cat "$error")" "$token")" >&2
         # gh suggests "gh auth refresh", which does not change the token saved for this service.
         ! grep -q 'admin:org' "$error" || printf '%s The saved GitHub token lacks admin:org. Run the installer again: it requests the scope and saves the new token.\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >&2
     fi

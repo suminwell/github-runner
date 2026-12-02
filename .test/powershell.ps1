@@ -104,6 +104,20 @@ try {
         Write-AtomicText $invalidJson '{invalid'
         $failed = $false; try { $null = Read-Json $invalidJson } catch { $failed = $true }
         Assert $failed 'malformed JSON is still reported'
+        # A dropped connection is retried for reads only; a write may already have reached GitHub.
+        & {
+            $script:NativeCalls = 0
+            function Invoke-Native { $script:NativeCalls++; if ($script:NativeCalls -eq 1) { throw 'Native command failed (exit 1): Get "https://api.github.com/orgs/alpha": EOF' }; return '{"ok":true}' }
+            function Start-Sleep {}
+            Assert ((Invoke-GitHubApi 'orgs/alpha').ok -and $script:NativeCalls -eq 2) 'read retried after a dropped connection'
+            $script:NativeCalls = 0; $failed = $false
+            try { $null = Invoke-GitHubApi 'orgs/alpha/actions/runners/registration-token' -Method POST } catch { $failed = $true }
+            Assert ($failed -and $script:NativeCalls -eq 1) 'write sent once'
+            function Invoke-Native { $script:NativeCalls++; throw 'Native command failed (exit 1): gh: Not Found (HTTP 404)' }
+            $script:NativeCalls = 0; $failed = $false
+            try { $null = Invoke-GitHubApi 'orgs/alpha' } catch { $failed = $true }
+            Assert ($failed -and $script:NativeCalls -eq 1) 'a refused read is not retried'
+        }
         $script:Remote = @{}; $script:NextId = 100; $script:FailDiscovery = $false; $script:Raced = $false
         $script:Members = @(@{ state='active'; organization=@{id=1;login='alpha'} })
         function Invoke-GitHubApi([string]$Endpoint, [string]$Method='GET', [switch]$Paginate) {
@@ -362,6 +376,10 @@ exit 0
             $deadline = [DateTime]::UtcNow.AddSeconds(15)
             while ($null -eq (Get-RecordedProcess (Join-Path $testRoot 'conf\manager.json')) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
             Assert ($script:TaskEnabled) 'start enables startup'
+            # The listed creation time that a non-elevated status relies on matches the record.
+            $managerRecord = Read-Json (Join-Path $testRoot 'conf\manager.json')
+            Assert (Test-ListedStart ([int]$managerRecord.process_id) ([long]$managerRecord.started)) 'listed creation time matches the manager record'
+            Assert (-not (Test-ListedStart ([int]$managerRecord.process_id) ([long]$managerRecord.started + 20000))) 'listed creation time rejects another start'
             # ghr config: full option names only; a new data directory must exist and be empty.
             $shown = & $launcher config --data-dir
             Assert ($LASTEXITCODE -eq 0 -and "$shown".Trim() -eq $testRoot) 'show data directory'

@@ -131,14 +131,18 @@ function Show-Status {
     } | Sort-Object login)
     foreach ($organization in $organizations) {
         $localIds = @($organization.keys | ForEach-Object { $state[$_].runner_id })
-        $remote = $null; $others = @()
+        $remote = $null; $others = @(); $reason = $null
         try {
             $remote = @(Get-RemoteRunners $organization.login)
             # Every other runner of the organization: other machines, platforms or manual runners.
             $others = @($remote | Where-Object { $localIds -notcontains $_.id } | Sort-Object { "$($_.name)".ToLowerInvariant() })
-        } catch { $remote = $null; $failed = $true }
+        } catch {
+            $remote = $null; $failed = $true
+            $reason = "$($_.Exception.Message)" -replace '^Native command failed \(exit \d+\): ',''
+        }
         $remaining = $organization.keys.Count + $others.Count
-        Write-Host $organization.login
+        # The reason tells a permission problem (HTTP 403) from a passing network error.
+        if ($reason) { Write-Host "$($organization.login)  (GitHub query failed: $reason)" } else { Write-Host $organization.login }
         foreach ($id in $organization.keys) {
             $entry = $state[$id]; $remoteStatus = 'unknown'; $busy = '?'; $name = $entry.runner_name
             $listener = Get-RecordedProcess (Join-Path $script:Root "conf\children\$id.json")
@@ -400,21 +404,27 @@ function Uninstall-Runner {
     Write-Host 'Runner uninstalled; its jobs, runners, logs and installation directory were removed.'
 }
 if ($Command -ne 'library') {
-    Initialize-Manager -Control
-    if ($Command -in @('config','runner')) { }
-    elseif ($Command -eq 'logs') {
-        if ($CommandOptions.Count -gt 1 -or ($CommandOptions.Count -eq 1 -and $CommandOptions[0] -ne '-f')) { throw 'Usage: ghr logs [-f]' }
-    } elseif ($CommandOptions.Count) { throw 'Invalid arguments. Run ghr help.' }
-    switch ($Command) {
-        'status' { Show-Status }
-        'start' { Start-Installation }
-        'stop' { Stop-Installation }
-        'restart' { Stop-Installation; Start-Installation }
-        'logs' { Show-Logs -Track:($CommandOptions.Count -eq 1) }
-        'config' { Invoke-Config $CommandOptions }
-        'runner' { Invoke-RunnerCount $CommandOptions }
-        'uninstall' { Uninstall-Runner }
-        'install-command' { Install-Command; Grant-WorkDirectory $script:JobsDir; Grant-WorkDirectory (Join-Path $script:WorkDir 'runners'); Grant-WorkDirectory $script:LogDir }
-        'help' { Show-Usage }
+    # A failure prints its reason and exits 1, without PowerShell's error record.
+    try {
+        Initialize-Manager -Control
+        if ($Command -in @('config','runner')) { }
+        elseif ($Command -eq 'logs') {
+            if ($CommandOptions.Count -gt 1 -or ($CommandOptions.Count -eq 1 -and $CommandOptions[0] -ne '-f')) { throw 'Usage: ghr logs [-f]' }
+        } elseif ($CommandOptions.Count) { throw 'Invalid arguments. Run ghr help.' }
+        switch ($Command) {
+            'status' { Show-Status }
+            'start' { Start-Installation }
+            'stop' { Stop-Installation }
+            'restart' { Stop-Installation; Start-Installation }
+            'logs' { Show-Logs -Track:($CommandOptions.Count -eq 1) }
+            'config' { Invoke-Config $CommandOptions }
+            'runner' { Invoke-RunnerCount $CommandOptions }
+            'uninstall' { Uninstall-Runner }
+            'install-command' { Install-Command; Grant-WorkDirectory $script:JobsDir; Grant-WorkDirectory (Join-Path $script:WorkDir 'runners'); Grant-WorkDirectory $script:LogDir }
+            'help' { Show-Usage }
+        }
+    } catch {
+        [Console]::Error.WriteLine("ghr ${Command}: $($_.Exception.Message)")
+        exit 1
     }
 }

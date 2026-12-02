@@ -190,7 +190,7 @@ RUN
     real_gh=$GH; GH=$FIXTURE/failing-gh
     if api 'orgs/denied/actions/runners?per_page=1' 2> "$FIXTURE/api-error" >/dev/null; then echo 'api ignored a gh failure' >&2; exit 1; fi
     GH=$real_gh
-    assert grep -q 'gh api orgs/denied/actions/runners failed (exit 1): HTTP 403: Must have admin rights' "$FIXTURE/api-error"
+    assert grep -q 'gh api orgs/denied/actions/runners failed (exit 1, attempt 1): HTTP 403: Must have admin rights' "$FIXTURE/api-error"
     if grep -q secret-test-token "$FIXTURE/api-error"; then echo 'api leaked the token' >&2; exit 1; fi
     # Rapid failures race watchdog initialization and cancellation. Track real sleeper
     # PIDs/start times so orphaned timers are detected, even after they lose their parent.
@@ -211,7 +211,7 @@ SLEEP
         for attempt in $(seq 1 32); do
             if api 'orgs/denied/actions/runners?per_page=1' 2> "$FIXTURE/api-error" >/dev/null; then exit 1; else status=$?; fi
             assert test "$status" = 1
-            assert grep -q 'gh api orgs/denied/actions/runners failed (exit 1): HTTP 403: Must have admin rights' "$FIXTURE/api-error"
+            assert grep -q 'gh api orgs/denied/actions/runners failed (exit 1, attempt 1): HTTP 403: Must have admin rights' "$FIXTURE/api-error"
             assert test "$(wc -l < "$FIXTURE/api-error" | tr -d ' ')" = 1
             assert with_timeout 30 true
         done

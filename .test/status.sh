@@ -101,6 +101,21 @@ for platform in linux macos; do
     if list_runners alpha > "$fixture/out" 2> "$fixture/err"; then echo 'Accepted a refused runner list' >&2; exit 1; fi
     if grep -q 'jq: error' "$fixture/err"; then cat "$fixture/err" >&2; exit 1; fi
     assert grep -q 'Run the installer again' "$fixture/err"
+    # A dropped connection is retried for reads only; a write may already have reached GitHub.
+    cat > "$fixture/gh" <<'GH'
+#!/bin/sh
+count=$(cat "$GH_FIXTURE_COUNT" 2>/dev/null || echo 0); echo $((count + 1)) > "$GH_FIXTURE_COUNT"
+if [ "$count" = 0 ]; then echo 'Get "https://api.github.com/orgs/alpha/actions/runners": EOF' >&2; exit 1; fi
+echo '[{"runners":[{"id":7,"name":"x","status":"online"}]}]'
+GH
+    export GH_FIXTURE_COUNT=$fixture/count
+    remote=$(list_runners alpha 2> "$fixture/err")
+    assert test "$(printf '%s' "$remote" | jq -c 'map(.id)')" = '[7]'
+    assert test "$(cat "$fixture/count")" = 2
+    rm -f "$fixture/count"
+    if api orgs/alpha/actions/runners/registration-token --method POST > /dev/null 2>&1; then echo 'Write accepted after a dropped connection' >&2; exit 1; fi
+    assert test "$(cat "$fixture/count")" = 1
+    unset GH_FIXTURE_COUNT
     # stamp() must force the C locale for ps, so a timestamp recorded under one locale
     # matches record_alive() under another (e.g. a zh-Hans terminal reading an English record).
     # Mock ps reports the locale it was called with as its stdout. stamp() must

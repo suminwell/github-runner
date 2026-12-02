@@ -41,7 +41,7 @@ try {
     function Get-Block([string]$Report, [string]$Organization) {
         $lines = @($Report -split "`r?`n"); $result = @(); $on = $false
         foreach ($text in $lines) {
-            if ($text -ceq $Organization) { $on = $true; continue }
+            if ($text -ceq $Organization -or $text.StartsWith("$Organization  (")) { $on = $true; continue }
             if ($on -and $text -match ('^[' + [char]0x251C + [char]0x2514 + ']' + [char]0x2500 + '{2} ')) { $result += $text; continue }
             $on = $false
         }
@@ -70,6 +70,7 @@ try {
     Assert ($beta.Count -eq 1 -and $beta[0].StartsWith("$end ") -and $beta[0] -match ' offline +false +restarting +\d+\s*$') 'worker without listener is restarting'
     Assert ($gamma[0] -match ' missing +- +paused +-\s*$' -and $gamma[1].StartsWith("$end ") -and $gamma[1] -match ' online +false +other +-\s*$') 'missing ID is not confused with matching name'
     Assert ($denied.Count -eq 1 -and $denied[0] -match ' unknown +\? +stopped +-\s*$') 'API error is unknown'
+    Assert (Has-Line $report 'denied  (GitHub query failed: Simulated HTTP 403)') 'failed organization shows the reason'
     $header = @($report -split "`r?`n" | Where-Object { $_ -clike 'ORGANIZATION /*' })[0]
     Assert ($header.IndexOf('GITHUB') -eq $alpha[0].IndexOf('online')) 'columns align with the header'
     Assert ((Has-Line $report (Field 'GitHub' '2 online, 1 offline, 1 missing, 1 unknown; 1 busy')) -and (Has-Line $report (Field 'Local' '1 running, 1 restarting, 3 stopped/paused'))) 'remote and local counts'

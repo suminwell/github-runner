@@ -114,10 +114,20 @@ function Invoke-Native([string]$Executable, [string[]]$Arguments, [int]$Timeout 
     }
     return $text
 }
+# A dropped connection or a GitHub gateway error, common on unstable routes to GitHub.
+$script:TransientGitHubError = ': EOF$|unexpected EOF|connection reset|TLS handshake timeout|i/o timeout|deadline exceeded|HTTP 50[234]'
 function Invoke-GitHubApi([string]$Endpoint, [string]$Method = 'GET', [switch]$Paginate) {
     $arguments = @('api','--hostname','github.com',$Endpoint,'--method',$Method)
     if ($Paginate) { $arguments += @('--paginate','--slurp') }
-    $text = Invoke-Native $script:Gh $arguments -Timeout 120 -Authentication
+    # Reads are retried after a transient failure. A write is sent once: it may already
+    # have reached GitHub.
+    for ($attempt = 1; ; $attempt++) {
+        try { $text = Invoke-Native $script:Gh $arguments -Timeout 120 -Authentication; break }
+        catch {
+            if ($Method -ne 'GET' -or $attempt -ge 3 -or "$($_.Exception.Message)" -notmatch $script:TransientGitHubError) { throw }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
     if ($text.Trim()) { return ,($text | ConvertFrom-Json) }
     return $null
 }
@@ -156,11 +166,19 @@ function Record-Process([string]$Path, $Process) {
 function Get-RecordedProcess([string]$Path) {
     $record = Read-Json $Path
     if ($null -eq $record) { return $null }
-    try {
-        $process = [Diagnostics.Process]::GetProcessById([int]$record.process_id)
-        if (-not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$record.started) { return $process }
-    } catch { }
+    try { $process = [Diagnostics.Process]::GetProcessById([int]$record.process_id) } catch { return $null }
+    try { if (-not $process.HasExited -and $process.StartTime.ToUniversalTime().Ticks -eq [long]$record.started) { return $process }; return $null }
+    catch { }
+    if (Test-ListedStart $process.Id ([long]$record.started)) { return $process }
     return $null
+}
+# A non-elevated ghr status cannot open the task's LocalService processes, but Windows
+# still lists their creation time (to the microsecond) to every account.
+function Test-ListedStart([int]$ProcessId, [long]$Started) {
+    try {
+        $listed = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction Stop
+        return ($null -ne $listed.CreationDate -and [Math]::Abs($listed.CreationDate.ToUniversalTime().Ticks - $Started) -lt 10000)
+    } catch { return $false }
 }
 function Test-StoppableProcess([int]$ProcessId) {
     # PID records are writable by LocalService (the job identity); an Administrator command
