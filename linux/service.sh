@@ -602,6 +602,14 @@ serve() {
     trap 'exit 0' TERM INT
     record_pid "$STATE/manager.pid" "$$" || return 1
     move_runners
+    # The dedicated account of a root installation keeps its jobs' home with the runners:
+    # build caches (Gradle, Android SDKs, npm) grow to many gigabytes and stay off the
+    # system disk. Gradle and Android tools take their home from the account, not HOME.
+    if [ -f "$ROOT/conf/account.json" ]; then
+        HOME=$RUNNERS_DIR/.home GRADLE_USER_HOME=$RUNNERS_DIR/.home/.gradle ANDROID_USER_HOME=$RUNNERS_DIR/.home/.android
+        mkdir -p "$HOME" || return 1
+        export HOME GRADLE_USER_HOME ANDROID_USER_HOME
+    fi
     printf '%s\n' "$WORK_DIR" | atomic "$STATE/active-work-dir" || return 1
     # Every work directory used is remembered, so uninstall can clean all of them.
     grep -Fqx -- "$WORK_DIR" "$STATE/work-dirs" 2>/dev/null || printf '%s\n' "$WORK_DIR" >> "$STATE/work-dirs"
@@ -675,6 +683,7 @@ status() {
     item 'Runners per organization' "$(runner_count)"
     item 'Install directory' "$ROOT"
     item 'Runners directory' "$RUNNERS_DIR"
+    [ ! -f "$ROOT/conf/account.json" ] || item 'Job home' "$RUNNERS_DIR/.home (HOME, Gradle and Android caches)"
     if [ -s "$STATE/active-work-dir" ]; then
         work=$(cat "$STATE/active-work-dir")
         directory_state='last run; manager stopped'

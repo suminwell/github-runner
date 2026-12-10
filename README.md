@@ -37,7 +37,7 @@ macOS 的管理服务装成该用户的 LaunchAgent，运行在用户的登录�
 
 首次安装需要 GitHub 授权、Unix 普通用户的 sudo 权限或 Windows 管理员权限；Linux root 安装无需 sudo。无交互输入时使用默认安装目录；也可设置 `LOCAL_RUNNER_HOME` 跳过目录询问，安装器会追加平台名。重复安装会保留已有配置、编号和数据。
 
-Linux root 安装自动创建锁定登录的系统账户 `ghrunner`，HOME 为 `/var/lib/github-runner/home`，工作流以该普通账户运行，默认可以免密 sudo（与 GitHub 托管 Runner 一致，可关闭，见下文“job 的 Docker 与 sudo 权限”）。安装、登录 GitHub 和 `ghr` 管理命令仍由 root 执行；普通管理用户使用 `sudo ghr ...`。已有普通用户安装应继续以原用户升级，不会自动转换账户。若机器已有同名的非本项目账户，安装器拒绝复用。
+Linux root 安装自动创建锁定登录的系统账户 `ghrunner`，账户 HOME 为 `/var/lib/github-runner/home`。job 的 HOME 则放在工作目录的 `runners/.home`，并同时设置 `GRADLE_USER_HOME`、`ANDROID_USER_HOME` 指向其中的 `.gradle`、`.android`（Gradle 和 Android 工具不看 HOME），这样 Gradle、Android SDK、npm 等构建缓存不会占满系统盘，并随 `runners/` 一起搬迁和卸载。工作流以该普通账户运行，默认可以免密 sudo（与 GitHub 托管 Runner 一致，可关闭，见下文“job 的 Docker 与 sudo 权限”）。安装、登录 GitHub 和 `ghr` 管理命令仍由 root 执行；普通管理用户使用 `sudo ghr ...`。已有普通用户安装应继续以原用户升级，不会自动转换账户。若机器已有同名的非本项目账户，安装器拒绝复用。
 
 root 安装目录及其父目录必须由 root 拥有，且其他用户不能写入。`bin/` 和 `conf/` 中的脚本、配置和凭据由 root 管理；专用账户只读配置，可写 `bin/.cache/`、`conf/runtime/` 和工作目录下的 `jobs/`、`runners/`、`logs/`。root 安装额外需要 `runuser`、`useradd` 和 POSIX ACL，缺少 `acl` 时会自动安装。即使从 `/root/...` 执行，数据和日志仍默认放在当前目录；安装器给专用账户添加必要的父目录穿越权限和 `data/logs` 写权限，不开放父目录的列表权限，不递归更改已有文件权限。父目录中本来允许读取的文件，在知道路径后可能变得可访问；建议在 `/srv/builds` 等专用构建目录执行安装。需要 root 自动授权的目录及其父目录也须由 root 管理，防止任务替换路径；专用账户本来就能读写的目录可直接使用。已有数据内部若使用其他账户的私有权限，需自行授权。`ghr config --data-dir` 同样处理新目录权限，重启后切换。
 
@@ -319,7 +319,7 @@ ghr runner --sub    # 每个组织减一个，简写 -s
 - 每个组织最少 1 个，最多为本机逻辑 CPU 数的一半（不足 2 个 CPU 时为 1），例如 4 核最多 2 个、8 线程最多 4 个。已经是 1 个时再减、已到上限时再加，都会提示原因并以非零退出码失败。
 - 个数保存在 `conf/settings.json` 的 `runner_count`，运行中的管理服务几秒内生效，不需要重启，也不会中断正在运行的 job。保存的个数超过本机上限时（例如配置拷到核数更少的机器），按上限运行。Linux root 安装和 Windows 需要以 root / 管理员身份执行。
 - 调大时按编号规则依次注册新的 Runner，例如 `local-linux-x64-4`、`local-linux-x64-5`，它们与第一个 Runner 标签相同，GitHub 会把排队的 job 分给空闲的那个。
-- 每个 Runner 有独立的程序目录 `runners/<组织>/<Runner 名称>` 和工作目录 `jobs/<组织>/<Runner 名称>`，都在工作目录下。
+- 每个 Runner 有独立的程序目录 `runners/<组织>/<Runner 名称>` 和工作目录 `jobs/<组织>/<Runner 名称>`，都在工作目录下。Linux root 安装中本机所有 Runner 共用 job 的 HOME `runners/.home`，构建缓存在各 Runner 间复用。
 - 调小时，多出的 Runner 空闲后才从 GitHub 注销，并删除它的程序目录和 `jobs/` 下的工作目录；正在跑 job 的会等 job 结束。
 - 多个 Runner 共用这台机器的 CPU、内存、端口和 Docker：同时运行的 job 若使用固定端口、固定的容器名或 compose 项目名会互相冲突，可在 workflow 中改用随机端口或 `docker compose -p <唯一名称>`，必须互斥的 job 用 `concurrency:` 控制。
 

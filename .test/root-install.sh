@@ -103,6 +103,7 @@ cat > /fixture/package/run.sh <<'MOCK'
 set -eu
 work=$(jq -r .workFolder .runner)
 mkdir -p "$work/demo/demo"
+printf '%s\n' "$HOME" "${GRADLE_USER_HOME:-}" "${ANDROID_USER_HOME:-}" > "$work/demo/demo/job-home"
 id -u > "$work/demo/demo/job-uid"
 trap 'exit 0' TERM INT
 while :; do sleep 1 & wait "$!" || :; done
@@ -154,6 +155,9 @@ assert grep -Fxq User=ghrunner "/etc/systemd/system/local-github-runner-$(id -u 
 assert runuser -u ghrunner -- touch /root/builds/jobs/job /root/builds/logs/job
 assert wait_file /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-uid
 assert test "$(cat /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-uid)" = "$uid"
+# Jobs keep their home and build caches with the runners, off the system disk.
+assert test "$(cat /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-home)" = "$(printf '%s\n' /root/builds/runners/.home /root/builds/runners/.home/.gradle /root/builds/runners/.home/.android)"
+assert test -d /root/builds/runners/.home
 assert test ! -d /root/retry/jobs
 assert test "$(ps -p "$(head -n 1 "$root/conf/runtime/manager.pid")" -o uid= | tr -d ' ')" = "$uid"
 for protected in "$root/bin/ghr.sh" "$root/bin/account.sh" "$root/conf/settings.json" "$root/conf/github-token"; do
@@ -164,6 +168,7 @@ chmod 600 /root/private
 if runuser -u ghrunner -- cat /root/private >/dev/null 2>&1; then echo 'Root private file readable' >&2; exit 1; fi
 ghr status > /fixture/status
 assert grep -q -E '^Runner account +ghrunner' /fixture/status
+assert grep -q -E '^Job home +/root/builds/runners/.home ' /fixture/status
 assert grep -q 'online' /fixture/status
 if ghr config --data-dir '/root/new work' > /fixture/missing-dir 2>&1; then echo 'Accepted a missing data directory' >&2; exit 1; fi
 assert grep -q 'does not exist' /fixture/missing-dir
@@ -176,6 +181,7 @@ assert test "$(cat "$root/conf/runtime/active-work-dir")" = /root/builds
 ghr restart
 assert wait_file "/root/new work/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-uid"
 assert test "$(cat "/root/new work/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-uid")" = "$uid"
+assert test "$(head -n 1 "/root/new work/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-home")" = "/root/new work/runners/.home"
 mkdir -p /fixture/untrusted/blocked
 chown ghrunner:ghrunner /fixture/untrusted
 chmod 700 /fixture/untrusted/blocked
