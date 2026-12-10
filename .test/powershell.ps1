@@ -203,6 +203,17 @@ try {
         [IO.File]::WriteAllText($statePath, '{"cut'); Initialize-Manager
         $script:Remote.renamed = @(); Invoke-Reconcile
         Assert ($script:NextId -eq $previous + 1 -and (Get-FixtureName '1') -eq $name) 'lost registration keeps its number'
+        # Jobs keep their home, application data, temporary files and build caches with the
+        # runners instead of LocalService's profile on the system drive.
+        $jobVariables = @('USERPROFILE','HOME','APPDATA','LOCALAPPDATA','TEMP','TMP','GRADLE_USER_HOME','ANDROID_USER_HOME','NUGET_PACKAGES')
+        $savedVariables = @{}; foreach ($variable in $jobVariables) { $savedVariables[$variable] = [Environment]::GetEnvironmentVariable($variable) }
+        try {
+            Set-JobHome
+            $jobHome = Join-Path $script:RunnersDir '.home'
+            Assert ($env:USERPROFILE -eq $jobHome -and $env:HOME -eq $jobHome -and $env:APPDATA -eq (Join-Path $jobHome 'AppData\Roaming') -and $env:LOCALAPPDATA -eq (Join-Path $jobHome 'AppData\Local')) 'job profile in the runners directory'
+            Assert ($env:TEMP -eq (Join-Path $jobHome 'AppData\Local\Temp') -and $env:TMP -eq $env:TEMP -and (Test-Path -LiteralPath $env:TEMP) -and (Test-Path -LiteralPath $env:APPDATA)) 'job temporary files in the runners directory'
+            Assert ($env:GRADLE_USER_HOME -eq (Join-Path $jobHome '.gradle') -and $env:ANDROID_USER_HOME -eq (Join-Path $jobHome '.android') -and $env:NUGET_PACKAGES -eq (Join-Path $jobHome '.nuget\packages')) 'Gradle, Android and NuGet caches in the job home'
+        } finally { foreach ($variable in $jobVariables) { [Environment]::SetEnvironmentVariable($variable, $savedVariables[$variable]) } }
         # runner_count: each organization gets that many runners, each with its own number,
         # program directory and jobs directory under the organization.
         function Set-FixtureCount([int]$Count) {

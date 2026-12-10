@@ -97,6 +97,7 @@ function Show-Status {
     $items.Add(@('Runners per organization', "$(Get-RunnerCount)"))
     $items.Add(@('Install directory', $script:Root))
     $items.Add(@('Runners directory', $script:RunnersDir))
+    $items.Add(@('Job home', "$(Join-Path $script:RunnersDir '.home') (profile, temp, Gradle, Android and NuGet caches)"))
     $work = $script:WorkDir; $directoryState = 'configured; not started yet'
     $active = Join-Path $script:Root 'conf\active-work-dir'
     if ((Test-Path $active) -and (Get-Item -LiteralPath $active).Length -gt 0) {
@@ -291,7 +292,8 @@ function Unregister-UntrackedRunners($State) {
     $runners = $script:RunnersDir
     if (-not (Test-Path -LiteralPath $runners)) { return }
     if ((Get-Item -Force -LiteralPath $runners).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing registration recovery through a linked runner directory.' }
-    $directories = @(Get-ChildItem -Force -LiteralPath $runners | Where-Object PSIsContainer | ForEach-Object {
+    # .home is the jobs' home, not an organization.
+    $directories = @(Get-ChildItem -Force -LiteralPath $runners | Where-Object { $_.PSIsContainer -and $_.Name -ne '.home' } | ForEach-Object {
         if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing registration recovery through a linked organization directory.' }
         Get-ChildItem -Force -LiteralPath $_.FullName | Where-Object PSIsContainer
     })

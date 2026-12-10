@@ -501,12 +501,26 @@ function Move-Runners {
     }
     $script:RunnersDir = $target
 }
+# Jobs run as LocalService, whose profile is on the system drive. Their home, application
+# data and temporary files stay with the runners instead, since build caches (Gradle,
+# Android SDKs, npm, NuGet) grow to many gigabytes. Java and .NET ask Windows for the
+# profile instead of reading these variables, hence the Gradle, Android and NuGet ones.
+function Set-JobHome {
+    $jobHome = Join-Path $script:RunnersDir '.home'
+    $roaming = Join-Path $jobHome 'AppData\Roaming'; $local = Join-Path $jobHome 'AppData\Local'; $temporary = Join-Path $local 'Temp'
+    New-Item -ItemType Directory -Force -Path $roaming, $temporary | Out-Null
+    $env:USERPROFILE = $jobHome; $env:HOME = $jobHome; $env:APPDATA = $roaming; $env:LOCALAPPDATA = $local
+    $env:TEMP = $temporary; $env:TMP = $temporary
+    $env:GRADLE_USER_HOME = Join-Path $jobHome '.gradle'; $env:ANDROID_USER_HOME = Join-Path $jobHome '.android'
+    $env:NUGET_PACKAGES = Join-Path $jobHome '.nuget\packages'
+}
 function Invoke-Supervisor {
     if (Test-Path (Join-Path $script:Root 'conf\stopped')) { return }
     $lock = [IO.File]::Open((Join-Path $script:Root 'conf\service.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try {
         Record-Process (Join-Path $script:Root 'conf\manager.json') ([Diagnostics.Process]::GetCurrentProcess())
         Move-Runners
+        Set-JobHome
         Write-AtomicText (Join-Path $script:Root 'conf\active-work-dir') $script:WorkDir
         # Every work directory used is remembered, so uninstall can clean all of them.
         $history = Join-Path $script:Root 'conf\work-dirs'

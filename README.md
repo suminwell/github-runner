@@ -319,7 +319,7 @@ ghr runner --sub    # 每个组织减一个，简写 -s
 - 每个组织最少 1 个，最多为本机逻辑 CPU 数的一半（不足 2 个 CPU 时为 1），例如 4 核最多 2 个、8 线程最多 4 个。已经是 1 个时再减、已到上限时再加，都会提示原因并以非零退出码失败。
 - 个数保存在 `conf/settings.json` 的 `runner_count`，运行中的管理服务几秒内生效，不需要重启，也不会中断正在运行的 job。保存的个数超过本机上限时（例如配置拷到核数更少的机器），按上限运行。Linux root 安装和 Windows 需要以 root / 管理员身份执行。
 - 调大时按编号规则依次注册新的 Runner，例如 `local-linux-x64-4`、`local-linux-x64-5`，它们与第一个 Runner 标签相同，GitHub 会把排队的 job 分给空闲的那个。
-- 每个 Runner 有独立的程序目录 `runners/<组织>/<Runner 名称>` 和工作目录 `jobs/<组织>/<Runner 名称>`，都在工作目录下。Linux root 安装中本机所有 Runner 共用 job 的 HOME `runners/.home`，构建缓存在各 Runner 间复用。
+- 每个 Runner 有独立的程序目录 `runners/<组织>/<Runner 名称>` 和工作目录 `jobs/<组织>/<Runner 名称>`，都在工作目录下。Linux root 安装和 Windows 安装中，本机所有 Runner 共用 job 的 HOME `runners/.home`，构建缓存在各 Runner 间复用。
 - 调小时，多出的 Runner 空闲后才从 GitHub 注销，并删除它的程序目录和 `jobs/` 下的工作目录；正在跑 job 的会等 job 结束。
 - 多个 Runner 共用这台机器的 CPU、内存、端口和 Docker：同时运行的 job 若使用固定端口、固定的容器名或 compose 项目名会互相冲突，可在 workflow 中改用随机端口或 `docker compose -p <唯一名称>`，必须互斥的 job 用 `concurrency:` 控制。
 
@@ -331,7 +331,7 @@ ghr runner --sub    # 每个组织减一个，简写 -s
 
 编辑 `conf/settings.json` 可设置 `organizations` 白名单（默认 `[]`）、`poll_seconds`（默认 300，最低 10）、`restart_seconds`（默认 30，最低 1）、`stop_seconds`（停止时等待 job 取消的秒数，默认 30，范围 1–60，仅 Linux/macOS）。修改后执行 `ghr restart`。
 
-凭据保存在受权限保护的 `conf/github-token`，不会传给构建子进程或写入日志。同一 OS 身份的任务仍能读取本机文件，只应接入可信组织和 workflow。Windows 上 LocalService 对 `bin\` 只读，只能写入 `conf\`、`runner\`、`bin\.cache` 和数据、日志目录，且 `conf\settings.json`、`conf\github-token` 仅可读，防止任务篡改管理员执行的脚本和配置。Windows LocalService 不具有管理员权限、交互桌面或个人钥匙串；Java、Docker、Xcode 等构建工具链需自行准备。
+凭据保存在受权限保护的 `conf/github-token`，不会传给构建子进程或写入日志。同一 OS 身份的任务仍能读取本机文件，只应接入可信组织和 workflow。Windows 上 LocalService 对 `bin\` 只读，只能写入 `conf\`、`bin\.cache` 和工作目录下的 `jobs\`、`runners\`、`logs\`，且 `conf\settings.json`、`conf\github-token` 仅可读，防止任务篡改管理员执行的脚本和配置。Windows 的 job 以 LocalService 运行，它的用户目录在系统盘，所以管理进程把 job 的 `USERPROFILE`、`HOME`、`APPDATA`、`LOCALAPPDATA`、`TEMP`/`TMP` 指向工作目录的 `runners\.home`，并设置 `GRADLE_USER_HOME`、`ANDROID_USER_HOME`、`NUGET_PACKAGES`（Java 和 .NET 直接向系统查询用户目录），Gradle、Android SDK、npm、NuGet 等缓存和临时文件不会占满系统盘，并随 `runners\` 一起搬迁和卸载。Windows LocalService 不具有管理员权限、交互桌面或个人钥匙串；Java、Docker、Xcode 等构建工具链需自行准备。
 
 再次执行安装命令即可更新，请在没有 job 运行时升级。通过 `ghr stop` 停止的安装在升级后仍保持停止，使用 `ghr start` 恢复。重复安装沿用已保存的数据目录，新安装默认使用当前目录。旧版本（`data/` 工作目录、安装目录下的 `runner/` 程序目录及更早的布局）不会自动迁移，请先用旧版本的 `ghr uninstall` 卸载再安装；旧版本留下的 `data/` 目录可自行删除。
 

@@ -59,6 +59,7 @@ try {
     Assert $script:StatusFailed 'API failure preserved'
     Assert ((Has-Line $report (Field 'Manager' "running (PID $PID)"))) 'manager and PID'
     Assert ((Has-Line $report (Field 'Install directory' $fixture))) 'installation directory'
+    Assert ($report -match '(?m)^Job home +.*[\\/]\.home \(profile, temp, Gradle, Android and NuGet caches\)') 'job home'
     Assert ((Has-Line $report (Field 'Jobs directory' (Join-Path $oldWork 'jobs'))) -and (Has-Line $report (Field 'Logs directory' (Join-Path $oldWork 'logs')))) 'current data and log paths'
     Assert ($report.Contains((Field 'Configuration' "pending; next start uses $(Join-Path $newWork 'jobs')"))) 'pending jobs directory explicit'
     Assert ($report -match '(?m)^ITEM +VALUE\s*$') 'overview table header'
