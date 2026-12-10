@@ -10,11 +10,14 @@ SYSTEMD_UNITS=${LOCAL_RUNNER_SYSTEMD_UNITS:-/etc/systemd/system}
 SUDOERS_DIR=${LOCAL_RUNNER_SUDOERS_DIR:-/etc/sudoers.d}
 JOB_SUDOERS_DIR=${LOCAL_RUNNER_DOCKER_SUDOERS_DIR:-/etc/github-runner/sudoers}
 [ ! -f "$ROOT/conf/account.json" ] || STATE=$ROOT/conf/runtime
-atomic() { local target=$1; cat > "$target.tmp.$$" && chmod 600 "$target.tmp.$$" && mv -f "$target.tmp.$$" "$target"; }
+# Data reaches the disk before the rename: after a power loss (XFS, ext4) a renamed file
+# whose data was still cached can come back empty.
+flush() { sync "$1" 2>/dev/null || :; }
+atomic() { local target=$1; cat > "$target.tmp.$$" && chmod 600 "$target.tmp.$$" && flush "$target.tmp.$$" && mv -f "$target.tmp.$$" "$target"; }
 # Rewrite JSON in place only when jq succeeds; a failed or truncated run keeps the original.
 jq_update() {
     local target=$1; shift
-    if "$JQ" "$@" "$target" > "$target.tmp.$$" && [ -s "$target.tmp.$$" ] && chmod 600 "$target.tmp.$$" && mv -f "$target.tmp.$$" "$target"; then return 0; fi
+    if "$JQ" "$@" "$target" > "$target.tmp.$$" && [ -s "$target.tmp.$$" ] && chmod 600 "$target.tmp.$$" && flush "$target.tmp.$$" && mv -f "$target.tmp.$$" "$target"; then return 0; fi
     rm -f "$target.tmp.$$"; return 1
 }
 log() {
@@ -51,7 +54,15 @@ init() {
     STOP_GRACE=$("$JQ" -r '.stop_seconds // 30 | if . < 1 then 1 elif . > 60 then 60 else . end | floor' "$ROOT/conf/settings.json")
     mkdir -p "$ROOT/bin/.cache" "$STATE/workers" "$STATE/children" "$STATE/paused" "$STATE/retry" "$STATE/backoff" "$STATE/timeouts"
     [ "${1:-runtime}" = control ] || mkdir -p "$LOG_DIR"
-    [ -f "$STATE/organizations.json" ] || printf '{}\n' | atomic "$STATE/organizations.json"
+    # A crash or a full disk can leave the state empty or cut short. It starts over, and
+    # reconciliation adopts each runner registered here that GitHub still reports.
+    if [ ! -f "$STATE/organizations.json" ]; then printf '{}\n' | atomic "$STATE/organizations.json"
+    # jq 1.6 reports success for empty input, so the type is compared instead of using -e.
+    elif [ "$("$JQ" -r type "$STATE/organizations.json" 2>/dev/null)" != object ]; then
+        mv -f "$STATE/organizations.json" "$STATE/organizations.json.damaged" && printf '{}\n' | atomic "$STATE/organizations.json" || return 1
+        if [ "${1:-runtime}" = control ]; then printf 'Runner state was damaged; kept it as organizations.json.damaged and started over.\n' >&2
+        else log 'Runner state was damaged; kept it as organizations.json.damaged; runners are adopted again from their local registrations'; fi
+    fi
 }
 # Run "$@" bounded by $1 seconds; returns its status, or 124 when the deadline fired.
 # The command runs under a leader in its own process group, so the deadline (TERM, then
@@ -384,6 +395,19 @@ next_name() {
         ([.[] | .name | ascii_downcase | capture("^"+$prefix+"-(?<index>[1-9][0-9]*)$")? | .index | tonumber] | max // 0) as $max |
         if $max >= 9007199254740991 then error("Runner index exhausted") else $prefix+"-"+(($max+1)|tostring) end'
 }
+# A program directory of this organization that no state entry claims and whose name
+# GitHub does not report, so a runner registered again keeps its number and program.
+unclaimed_directory() {
+    local login=$1 remote=$2 directory name
+    for directory in "$RUNNERS_DIR/$login"/*/; do
+        name=${directory%/}; name=${name##*/}
+        indexed_name "$name" && [ -f "$RUNNERS_DIR/$login/$name/app/run.sh" ] || continue
+        ! "$JQ" -e --arg login "$login" --arg name "$name" 'any(.[]; .login==$login and .runner_name==$name)' "$STATE/organizations.json" >/dev/null || continue
+        ! printf '%s' "$remote" | "$JQ" -e --arg name "$name" 'any(.[]; (.name|ascii_downcase)==$name)' >/dev/null || continue
+        printf '%s\n' "$name"; return 0
+    done
+    return 1
+}
 # A registration that finished before save_entry: a local runner directory that no state
 # entry claims and whose ID and name GitHub still reports. Prints "<name> <ID>".
 unclaimed_registration() {
@@ -409,6 +433,7 @@ reconcile_one() {
     # A local registration is proof of ownership after a crash before saving state.
     if [ -z "$old_login" ] && adopted=$(unclaimed_registration "$login" "$remote"); then
         preferred=${adopted% *}; runner_id=${adopted##* }; old_login=$login
+    elif [ -z "$old_login" ]; then preferred=$(unclaimed_directory "$login" "$remote") || preferred=
     fi
     local_id=0
     if indexed_name "$preferred" && [ -f "$RUNNERS_DIR/$old_login/$preferred/app/.runner" ]; then

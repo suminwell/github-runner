@@ -9,7 +9,10 @@ $script:Secrets = @('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTE
 $script:PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 function Write-AtomicText([string]$Path, [string]$Text) {
     $temporary = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
-    [IO.File]::WriteAllText($temporary, $Text, (New-Object Text.UTF8Encoding($false)))
+    # Data reaches the disk before the swap, so a power loss leaves the old or the new file.
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Text)
+    $stream = [IO.File]::Open($temporary, 'CreateNew', 'Write')
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
     if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
     else { [IO.File]::Move($temporary, $Path) }
 }
@@ -62,7 +65,20 @@ function Initialize-Manager([switch]$Control) {
     foreach ($directory in @('bin\.cache','conf\workers','conf\children','conf\paused','conf\retry','conf\backoff')) {
         New-Item -ItemType Directory -Force -Path (Join-Path $script:Root $directory) | Out-Null
     }
-    if (-not (Test-Path (Join-Path $script:Root 'conf\organizations.json'))) { Save-State @{} }
+    # A crash or a full disk can leave the state empty or cut short. It starts over, and
+    # reconciliation adopts each runner registered here that GitHub still reports.
+    $statePath = Join-Path $script:Root 'conf\organizations.json'
+    if (-not (Test-Path -LiteralPath $statePath)) { Save-State @{} }
+    else {
+        $valid = $false
+        try { $valid = (Get-Content -Raw -Encoding UTF8 -LiteralPath $statePath | ConvertFrom-Json) -is [Management.Automation.PSCustomObject] } catch { }
+        if (-not $valid) {
+            Move-Item -LiteralPath $statePath -Destination "$statePath.damaged" -Force
+            Save-State @{}
+            if ($Control) { Write-Warning 'Runner state was damaged; kept it as organizations.json.damaged and started over.' }
+            else { Write-Log 'Runner state was damaged; kept it as organizations.json.damaged; runners are adopted again from their local registrations' }
+        }
+    }
 }
 function Quote-Argument([string]$Value) {
     $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
@@ -324,13 +340,25 @@ function Find-UnclaimedRegistration([string]$Login, $Remote, $State) {
     }
     return $null
 }
+# A program directory of this organization that no state entry claims and whose name
+# GitHub does not report, so a runner registered again keeps its number and program.
+function Find-UnclaimedDirectory([string]$Login, $Remote, $State) {
+    $parent = Join-Path $script:RunnersDir $Login
+    foreach ($directory in @(Get-ChildItem -Directory -LiteralPath $parent -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        if (-not (Test-IndexedName $directory.Name) -or -not (Test-Path -LiteralPath (Join-Path $directory.FullName 'app\run.cmd'))) { continue }
+        if (@($State.Values | Where-Object { $_.login -ceq $Login -and $_.runner_name -ceq $directory.Name }).Count) { continue }
+        if (@($Remote | Where-Object name -eq $directory.Name).Count) { continue }
+        return $directory.Name
+    }
+    return $null
+}
 function Reconcile-Organization([string]$Id, [string]$Login) {
     if (-not (Test-RunnerKey $Id) -or -not (Test-Organization $Login)) { throw 'Invalid organization.' }
     $remote = @(Get-RemoteRunners $Login)
     $state = Get-State; $entry = $state[$Id]
     # Recover ownership when registration succeeded before state was saved.
     if ($null -eq $entry) { $entry = Find-UnclaimedRegistration $Login $remote $state }
-    $preferred = $entry.runner_name
+    $preferred = if ($null -ne $entry) { $entry.runner_name } else { Find-UnclaimedDirectory $Login $remote $state }
     $local = if ($null -ne $entry -and (Test-IndexedName $preferred)) { Read-Json (Join-Path (Get-RunnerHome $entry.login $preferred) 'app\.runner') } else { $null }
     $registered = @($remote | Where-Object { $null -ne $entry -and $_.id -eq $entry.runner_id }) | Select-Object -First 1
     if ($null -ne $registered -and (Test-IndexedName $registered.name)) { $preferred = $registered.name }

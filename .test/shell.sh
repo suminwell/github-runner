@@ -300,6 +300,19 @@ SLEEP
     # Lost state after successful registration recovers the existing identity.
     printf '{}\n' > "$ROOT/conf/organizations.json"; previous=$(cat "$FIXTURE/next-id"); reconcile
     assert test "$(cat "$FIXTURE/next-id")" = "$previous"
+    # A state file emptied by a crash is set aside and the runner adopted again; one that
+    # GitHub no longer reports registers again under its old number and program.
+    name=$(runner_name 1)
+    : > "$ROOT/conf/organizations.json"; init
+    assert test -f "$ROOT/conf/organizations.json.damaged"
+    assert jq -e '. == {}' "$ROOT/conf/organizations.json"
+    reconcile
+    assert test "$(cat "$FIXTURE/next-id")" = "$previous"
+    assert test "$(runner_name 1)" = "$name"
+    printf '{"cut' > "$ROOT/conf/organizations.json"; init
+    printf '{}\n' > "$FIXTURE/remote.json"; reconcile
+    assert test "$(cat "$FIXTURE/next-id")" = "$((previous + 1))"
+    assert test "$(runner_name 1)" = "$name"
     # Each organization/OS/architecture has an independent sequence; all pages count.
     other=x64; [ "$arch" != x64 ] || other=arm64
     jq --arg name "local-$PLATFORM-$other-50" '.beta=[{id:999,name:$name,busy:false}]' "$FIXTURE/remote.json" > "$FIXTURE/remote.new"; mv "$FIXTURE/remote.new" "$FIXTURE/remote.json"

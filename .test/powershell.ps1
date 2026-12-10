@@ -192,6 +192,17 @@ try {
         Assert (-not (Test-Path (Join-Path $script:RunnersDir 'alpha')) -and (Test-Path (Join-Path (Get-RunnerHome 'renamed' (Get-FixtureName '1')) 'app'))) 'rename moves the program directory'
         Save-State @{}; $previous = $script:NextId; Invoke-Reconcile
         Assert ($script:NextId -eq $previous) 'registration recovered after state loss'
+        # A state file emptied by a crash is set aside and the runner adopted again; one that
+        # GitHub no longer reports registers again under its old number and program.
+        $statePath = Join-Path $testRoot 'conf\organizations.json'; $name = Get-FixtureName '1'
+        [IO.File]::WriteAllText($statePath, ''); Initialize-Manager
+        Assert ((Test-Path -LiteralPath "$statePath.damaged") -and (Get-State).Count -eq 0) 'damaged state set aside'
+        Invoke-Reconcile
+        Assert ($script:NextId -eq $previous -and (Get-FixtureName '1') -eq $name) 'runner adopted after damaged state'
+        Write-AtomicText (Join-Path (Get-RunnerHome 'renamed' $name) 'app\run.cmd') 'fixture'
+        [IO.File]::WriteAllText($statePath, '{"cut'); Initialize-Manager
+        $script:Remote.renamed = @(); Invoke-Reconcile
+        Assert ($script:NextId -eq $previous + 1 -and (Get-FixtureName '1') -eq $name) 'lost registration keeps its number'
         # runner_count: each organization gets that many runners, each with its own number,
         # program directory and jobs directory under the organization.
         function Set-FixtureCount([int]$Count) {
