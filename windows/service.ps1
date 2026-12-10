@@ -122,8 +122,10 @@ function Invoke-Native([string]$Executable, [string[]]$Arguments, [int]$Timeout 
         $process.Dispose()
     }
     if ($code -ne 0) {
-        # Keep the last diagnostic line so the log says why; never echo secrets.
-        $detail = @(("$errorText`n$text") -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        # Keep the last diagnostic line so the log says why; never echo secrets. It comes from
+        # stderr: gh prints an empty result ("[]") on stdout when a paginated request fails.
+        $detail = @("$errorText" -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        if (-not $detail) { $detail = @("$text" -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1 }
         foreach ($secret in $Redact) { if ($secret) { $detail = "$detail".Replace($secret, '***') } }
         if ($detail) { $detail = "$detail".Trim(); if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) } }
         throw "Native command failed (exit $code): $detail"

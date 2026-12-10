@@ -289,9 +289,13 @@ try {
         Assert (($parsed.values | ConvertTo-Json -Compress) -eq ($arguments | ConvertTo-Json -Compress)) 'native argument quoting'
         Assert (-not $parsed.token) 'credential environment excluded'
         $failing = Join-Path $testRoot 'failing probe.ps1'
-        Write-AtomicText $failing '[Console]::Error.WriteLine("bad token super-secret-value"); exit 3'
+        Write-AtomicText $failing '[Console]::Error.WriteLine("bad token super-secret-value"); [Console]::Out.WriteLine("[]"); exit 3'
         $message = ''; try { $null = Invoke-Native $script:PowerShell @('-NoProfile','-File',$failing) -Redact @('super-secret-value') } catch { $message = $_.Exception.Message }
         Assert ($message -match 'exit 3' -and $message -match 'bad token \*\*\*' -and $message -notmatch 'super-secret') 'native failure explains itself without secrets'
+        Assert ($message -notmatch '\[\]') 'the error, not an empty result printed on stdout, explains a failure'
+        Write-AtomicText $failing '[Console]::Out.WriteLine("only stdout"); exit 4'
+        $message = ''; try { $null = Invoke-Native $script:PowerShell @('-NoProfile','-File',$failing) } catch { $message = $_.Exception.Message }
+        Assert ($message -match 'exit 4\): only stdout') 'stdout explains a failure without stderr'
         # The parent exits promptly, but its child retains the redirected pipe handles.
         # The same deadline must cover output draining, not just the parent's lifetime.
         $pipeChild = Join-Path $testRoot 'pipe child.ps1'
