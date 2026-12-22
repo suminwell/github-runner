@@ -4,6 +4,13 @@ ARG BASE_IMAGE=ubuntu:22.04
 FROM ${BASE_IMAGE}
 ARG UBUNTU_MIRROR=
 ARG DOCKER_MIRROR=https://download.docker.com
+# GitHub-hosted runners ship the gh CLI and Node.js, and workflows written for them
+# expect both, so this image provides them too. Node.js is pinned by SHA-256, so any
+# mirror of the official dist directory serves the same bytes.
+ARG NODE_MIRROR=https://nodejs.org/dist
+ARG NODE_VERSION=v22.24.0
+ARG NODE_SHA256_AMD64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+ARG NODE_SHA256_ARM64=2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN set -eux; \
     if [ -n "$UBUNTU_MIRROR" ]; then \
@@ -18,6 +25,21 @@ RUN set -eux; \
     curl -fsSL --retry 3 "$DOCKER_MIRROR/linux/ubuntu/gpg" -o /etc/apt/keyrings/docker.asc; \
     chmod a+r /etc/apt/keyrings/docker.asc; \
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] %s/linux/ubuntu jammy stable\n' "$(dpkg --print-architecture)" "$DOCKER_MIRROR" > /etc/apt/sources.list.d/docker.list; \
+    curl -fsSL --retry 3 https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+    chmod a+r /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/github-cli.list; \
     apt-get update; \
-    apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin docker-compose-plugin; \
-    rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends docker-ce-cli docker-buildx-plugin docker-compose-plugin gh; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) node_arch=x64; node_sha256=$NODE_SHA256_AMD64 ;; \
+        arm64) node_arch=arm64; node_sha256=$NODE_SHA256_ARM64 ;; \
+        *) echo "No pinned Node.js build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    node_archive="node-$NODE_VERSION-linux-$node_arch.tar.xz"; \
+    curl -fsSL --retry 3 "$NODE_MIRROR/$NODE_VERSION/$node_archive" -o "/tmp/$node_archive"; \
+    echo "$node_sha256  /tmp/$node_archive" | sha256sum -c -; \
+    tar -xJf "/tmp/$node_archive" -C /usr/local --strip-components=1 --no-same-owner \
+        --exclude CHANGELOG.md --exclude LICENSE --exclude README.md; \
+    rm -f "/tmp/$node_archive"; \
+    gh --version; node --version; npm --version

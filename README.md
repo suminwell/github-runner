@@ -67,7 +67,7 @@ Linux 需要 systemd、glibc、Bash、curl、tar、util-linux 的 `flock`，不�
 
 - 宿主机的 systemd 只负责启停一个容器；管理进程、官方 Runner 和所有 job 都在本地构建的 Ubuntu 22.04 镜像 `local-github-runner:<架构>` 中运行，以安装用户或 `ghrunner` 的 UID 运行，不以 root 运行。
 - 安装目录、数据目录和 HOME 以**相同路径**挂载进容器，并共享宿主机的进程号空间和网络，所以 `ghr status/stop/logs/config` 等命令用法不变。
-- 镜像内带有 git、curl、jq、python3、Docker CLI（含 buildx、compose）等常用工具；宿主机上安装的工具在 job 中不可用。需要更多工具时，可基于 `linux/Dockerfile` 构建自定义镜像，安装时用 `LOCAL_RUNNER_DOCKER_IMAGE=<镜像>` 指定。
+- 镜像内带有 git、curl、jq、python3、Docker CLI（含 buildx、compose）、GitHub CLI `gh` 和 Node.js 22（与 GitHub 托管 Runner 一致；Node.js 固定版本并按 SHA-256 校验，中国大陆从 npmmirror 下载）等常用工具；宿主机上安装的工具在 job 中不可用。需要更多工具时，可基于 `linux/Dockerfile` 构建自定义镜像，安装时用 `LOCAL_RUNNER_DOCKER_IMAGE=<镜像>` 指定。重复安装会按最新的 `linux/Dockerfile` 重建镜像。
 - **job 默认可以使用宿主机的 Docker**（`docker build`、`container:` 和 service 容器都可用），因为路径相同，job 里 `docker run -v "$PWD":/src` 也能挂载正确的目录。代价是：能运行 job 的人通过 Docker 套接字可以获得宿主机 root 权限，`ghrunner` 账户隔离在此模式下不再构成安全边界。只应让受信任的仓库使用这台 Runner。
 
 Docker 需要 20.10.10 或更高版本。安装器在改动任何内容之前完成以下检查和确认：

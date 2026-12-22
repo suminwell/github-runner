@@ -229,4 +229,24 @@ MOCK
     if PATH="$FIXTURE/bin:$PATH" bash "$root/bin/docker.sh" run 2> "$FIXTURE/out"; then echo 'Ran without an image' >&2; exit 1; fi
     assert grep -q 'No Docker image configured' "$FIXTURE/out"
 fi
-printf 'PASS Docker mode: legacy detection, consent before changes, engine install, unit and container launcher\n'
+
+# Image build: each region gets its own package and Node.js download hosts, and the
+# Dockerfile pins the Node.js archive by SHA-256 for every architecture it accepts.
+(
+    . "$REPO/linux/docker.sh"
+    DOCKER_ROOT=$FIXTURE/build-root; DOCKER_ARCH=x64
+    command mkdir -p "$DOCKER_ROOT/bin"; cp "$REPO/linux/Dockerfile" "$DOCKER_ROOT/bin/Dockerfile"
+    timeout() { shift; "$@"; }
+    docker() { [ "$1" != build ] || printf '%s\n' "$@" > "$FIXTURE/docker-build"; }
+    for region in cn global; do
+        docker_region() { echo "$region"; }
+        [ "$(docker_build 2>/dev/null)" = local-github-runner:x64 ]
+        assert grep -Fxq "DOCKER_MIRROR=$(docker_package_mirror "$region")" "$FIXTURE/docker-build"
+        assert grep -Fxq "NODE_MIRROR=$(docker_node_mirror "$region")" "$FIXTURE/docker-build"
+    done
+    [ "$(docker_node_mirror cn)" = https://npmmirror.com/mirrors/node ]
+    [ "$(docker_node_mirror global)" = https://nodejs.org/dist ]
+    for arch in AMD64 ARM64; do assert grep -Eq "^ARG NODE_SHA256_$arch=[0-9a-f]{64}$" "$REPO/linux/Dockerfile"; done
+    assert grep -q 'sha256sum -c -' "$REPO/linux/Dockerfile"
+)
+printf 'PASS Docker mode: legacy detection, consent before changes, engine install, unit, container launcher and image build\n'

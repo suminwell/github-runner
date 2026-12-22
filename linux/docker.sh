@@ -35,6 +35,8 @@ docker_region() {
     esac
 }
 docker_package_mirror() { if [ "$1" = cn ]; then echo https://mirrors.aliyun.com/docker-ce; else echo https://download.docker.com; fi; }
+# The image pins Node.js by SHA-256, so the mainland mirror only changes the download host.
+docker_node_mirror() { if [ "$1" = cn ]; then echo https://npmmirror.com/mirrors/node; else echo https://nodejs.org/dist; fi; }
 docker_release_field() {
     awk -F= -v key="$1" '$1==key {v=substr($0,index($0,"=")+1); gsub(/^["\047]|["\047]$/,"",v); print v; exit}' "$DOCKER_OS_RELEASE" 2>/dev/null
 }
@@ -240,7 +242,8 @@ docker_build() {
     cp "$DOCKER_ROOT/bin/Dockerfile" "$context/Dockerfile" || { rm -rf "$context"; return 1; }
     if ! docker build --pull=false --label io.github.suminwell.github-runner=1 \
         --build-arg "BASE_IMAGE=$base" --build-arg "UBUNTU_MIRROR=$ubuntu_mirror" \
-        --build-arg "DOCKER_MIRROR=$(docker_package_mirror "$region")" -t "$image" "$context" >&2; then
+        --build-arg "DOCKER_MIRROR=$(docker_package_mirror "$region")" \
+        --build-arg "NODE_MIRROR=$(docker_node_mirror "$region")" -t "$image" "$context" >&2; then
         rm -rf "$context"; return 1
     fi
     rm -rf "$context"
