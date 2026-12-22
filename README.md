@@ -56,7 +56,7 @@ Linux 需要 systemd、glibc、Bash、curl、tar、util-linux 的 `flock`，不�
 **免密 sudo（root 安装和 Docker 模式默认开启）**：job 可以执行 `sudo apt-get install -y ...` 这类命令，与 GitHub 托管 Runner 一致，workflow 需要的软件可以在 job 里自行安装。用 `LOCAL_RUNNER_SUDO=no` 重新安装即可关闭，之后重复安装沿用这个选择；`LOCAL_RUNNER_SUDO=yes` 可重新开启。只有显式设置的选择会被记住，没有设置时始终按默认值。
 
 - 原生模式只在 root 安装时开启：安装器为 `ghrunner` 写入 `/etc/sudoers.d/local-github-runner-<UID>-<架构>`（root 所有，权限 0440），写入前用 `visudo -c` 校验；没有 sudo 时自动安装。若 `/etc/sudoers` 未包含 `/etc/sudoers.d`，默认情况下保持关闭并给出提示。普通用户安装时 job 用的就是你自己的登录账户，开启会让这个账户在任何地方都能免密 sudo，所以默认关闭，`LOCAL_RUNNER_SUDO=yes` 也会被拒绝；需要 sudo 时请改用 root 安装。
-- Docker 模式：镜像自带 sudo，规则文件放在 `/etc/github-runner/sudoers/`，只挂载进容器，宿主机的 sudoers 不变。sudo 的账户检查需要 shadow 记录，所以同时挂载一份只含 root 和运行账户（均为锁定密码）的 `/etc/shadow`，宿主机的密码哈希不会进入容器。
+- Docker 模式：镜像自带 sudo，规则文件放在 `/etc/github-runner/sudoers/`，只挂载进容器，宿主机的 sudoers 不变。sudo 的账户检查需要 shadow 记录，所以同时挂载一份只含 root 和运行账户（均为锁定密码）的 `/etc/shadow`，宿主机的密码哈希不会进入容器。容器的 `/etc/passwd` 和 `/etc/group` 是镜像自带的用户和组加上运行账户（由安装器写在 `conf/container/`，只读挂载），不挂载宿主机的用户列表，所以软件包脚本需要的 Ubuntu 系统用户和组（例如 `_apt`、`staff`）都在，`sudo apt-get install` 在 CentOS 等宿主机上也能正常安装。
 - 关闭或卸载时只删除带有本项目标记的规则文件；同名但不是本项目写入的文件，安装器不会覆盖，会报错退出。
 
 **安全提示**：能访问 Docker 套接字等同于拥有宿主机 root 权限，开启后 `ghrunner` 账户隔离不再构成安全边界；原生模式的免密 sudo 就是宿主机 root。Docker 模式的容器使用宿主机的进程和网络命名空间，并挂载了安装目录、家目录和 Docker 套接字，所以容器内的 root 实际上也能影响宿主机。这几种权限的风险级别相同，只应让受信任的仓库使用这台 Runner。`ghr status` 第一个表格的 `Docker access` 和 `Job sudo` 两行显示当前状态。

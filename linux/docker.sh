@@ -8,11 +8,13 @@
 # mean the same thing inside and outside. The host Docker socket is mounted for jobs:
 # anything that can run a job can control the host as root through it.
 #
-# Commands: engine (installer: consent, then install/upgrade/start Docker), build, run,
-# stop and verify. Bash is used because the commands need arrays; it is already required.
+# Commands: engine (installer: consent, then install/upgrade/start Docker), build,
+# identity, run, stop and verify. Bash is used because the commands need arrays; it is
+# already required.
 DOCKER_MINIMUM=20.10.10
 DOCKER_SOCKET=${LOCAL_RUNNER_DOCKER_SOCKET:-/var/run/docker.sock}
 DOCKER_OS_RELEASE=${LOCAL_RUNNER_OS_RELEASE:-/etc/os-release}
+DOCKER_IDENTITY=conf/container
 privileged() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 
 docker_version_at_least() {
@@ -250,15 +252,52 @@ docker_build() {
     printf '%s\n' "$image"
 }
 docker_container_name() { printf 'local-github-runner-%s-%s\n' "$(id -u)" "$DOCKER_ARCH"; }
+# The container's /etc/passwd and /etc/group: the image's own entries, so package scripts
+# find the Debian users and groups they expect, plus the account, its primary group and
+# the Docker socket's group from the host. Mounting the host's files instead broke
+# `sudo apt-get install` on CentOS hosts ("chown: invalid group: 'root:staff'"). The
+# installer writes them; under a root installation conf/ is root's, so jobs cannot
+# change them.
+docker_identity() {
+    local user=${LOCAL_RUNNER_DOCKER_USER:-$(id -u):$(id -g)} dir=$DOCKER_ROOT/$DOCKER_IDENTITY
+    local uid gid account group socket_group file
+    uid=${user%%:*}; gid=${user##*:}
+    [ -n "$DOCKER_IMAGE" ] || { echo 'No Docker image configured; re-run the installer.' >&2; return 1; }
+    account=$(getent passwd "$uid") || { printf 'No passwd entry for UID %s on this host.\n' "$uid" >&2; return 1; }
+    group=$(getent group "$gid") || { printf 'No group entry for GID %s on this host.\n' "$gid" >&2; return 1; }
+    socket_group=$(getent group "$(stat -c %g "$DOCKER_SOCKET")" || :)
+    mkdir -p "$dir" || return 1
+    for file in passwd group; do
+        docker run --rm --network none --entrypoint cat "$DOCKER_IMAGE" "/etc/$file" > "$dir/$file.image" \
+            || { rm -f "$dir/$file.image"; printf 'Cannot read /etc/%s from %s.\n' "$file" "$DOCKER_IMAGE" >&2; return 1; }
+    done
+    # An image entry sharing the account's or a group's name or ID gives way to the host's.
+    awk -F: -v line="$account" 'BEGIN { split(line, a, ":") } $1 != a[1] && $3 != a[3]; END { print line }' \
+        "$dir/passwd.image" > "$dir/passwd.new" || return 1
+    awk -F: -v line="$group" -v extra="$socket_group" '
+        BEGIN { split(line, g, ":"); n = split(extra, s, ":") }
+        $1 != g[1] && $3 != g[3] { print; if (n >= 3 && ($1 == s[1] || $3 == s[3])) n = 0 }
+        END { print g[1] ":x:" g[3] ":"; if (n >= 3 && s[3] != g[3]) print s[1] ":x:" s[3] ":" }' \
+        "$dir/group.image" > "$dir/group.new" || return 1
+    rm -f "$dir/passwd.image" "$dir/group.image"
+    chmod 644 "$dir/passwd.new" "$dir/group.new" && mv "$dir/passwd.new" "$dir/passwd" \
+        && mv "$dir/group.new" "$dir/group" && chmod 755 "$dir" || return 1
+    # Otherwise the installing user owns the installation and removes it on uninstall.
+    [ -f "$DOCKER_ROOT/conf/account.json" ] || [ "$(id -u)" != 0 ] || chown -R "$user" "$dir"
+}
+
 # Arguments shared by the supervisor and the runtime check. LOCAL_RUNNER_DOCKER_USER
 # and LOCAL_RUNNER_DOCKER_HOME let the installer, running as root, act for the account.
 docker_arguments() {
     local user=${LOCAL_RUNNER_DOCKER_USER:-$(id -u):$(id -g)} home=${LOCAL_RUNNER_DOCKER_HOME:-$HOME} mounted= path
     [ -n "$DOCKER_IMAGE" ] || { echo 'No Docker image configured; re-run the installer.' >&2; return 1; }
     [ -S "$DOCKER_SOCKET" ] || { echo "Docker socket missing: $DOCKER_SOCKET" >&2; return 1; }
+    [ -f "$DOCKER_ROOT/$DOCKER_IDENTITY/passwd" ] && [ -f "$DOCKER_ROOT/$DOCKER_IDENTITY/group" ] \
+        || { echo 'The container user list is missing; re-run the installer.' >&2; return 1; }
     DOCKER_ARGS=(--pid host --network host --user "$user" --group-add "$(stat -c %g "$DOCKER_SOCKET")"
         -e "HOME=$home" -e LOCAL_RUNNER_JQ=/usr/bin/jq -e TZ=UTC -w "$DOCKER_ROOT"
-        -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro -v "$DOCKER_SOCKET:$DOCKER_SOCKET")
+        -v "$DOCKER_ROOT/$DOCKER_IDENTITY/passwd:/etc/passwd:ro" -v "$DOCKER_ROOT/$DOCKER_IDENTITY/group:/etc/group:ro"
+        -v "$DOCKER_SOCKET:$DOCKER_SOCKET")
     if [ -n "${DOCKER_SUDOERS:-}" ]; then
         [ -f "$DOCKER_SUDOERS" ] && [ -f "$DOCKER_SUDOERS.shadow" ] || { echo "Job sudo is on but $DOCKER_SUDOERS is missing; re-run the installer." >&2; return 1; }
         DOCKER_ARGS+=(-v "$DOCKER_SUDOERS:/etc/sudoers.d/github-runner:ro" -v "$DOCKER_SUDOERS.shadow:/etc/shadow:ro")
@@ -277,6 +316,7 @@ docker_command() {
     docker_load || return 1
     case "${1:-}" in
         build) docker_build ;;
+        identity) docker_identity ;;
         run)
             docker_arguments || return 1
             name=$(docker_container_name)
@@ -288,7 +328,7 @@ docker_command() {
         verify)
             docker_arguments || return 1
             docker run --rm "${DOCKER_ARGS[@]}" "$DOCKER_IMAGE" /bin/bash "$DOCKER_ROOT/bin/service.sh" verify ;;
-        *) echo 'Usage: docker.sh engine|build|run|stop|verify' >&2; return 2 ;;
+        *) echo 'Usage: docker.sh engine|build|identity|run|stop|verify' >&2; return 2 ;;
     esac
 }
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -187,18 +187,37 @@ if [ "$(uname -s)" = Linux ]; then
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$FIXTURE/docker.sock"
     cat > "$FIXTURE/bin/docker" <<'MOCK'
 #!/bin/sh
+case "$*" in *'--entrypoint cat '*) for last; do :; done; exec cat "$FIXTURE/image$last" ;; esac
 printf '%s\n' "$@" > "$FIXTURE/docker-$1"
 case "$1" in inspect) [ -f "$FIXTURE/running" ] ;; esac
 MOCK
     export FIXTURE LOCAL_RUNNER_DOCKER_SOCKET=$FIXTURE/docker.sock
+    # The container user list: the image's own users and groups (here _apt and staff, which
+    # CentOS lacks) plus the account; an image entry with the account's ID gives way.
+    command mkdir -p "$FIXTURE/image/etc"
+    printf 'root:x:0:0:root:/root:/bin/bash\n_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\nimageuser:x:%s:%s::/home/imageuser:/bin/sh\n' "$(id -u)" "$(id -g)" > "$FIXTURE/image/etc/passwd"
+    printf 'root:x:0:\nstaff:x:50:\nimagegroup:x:%s:\nnogroup:x:65534:\n' "$(id -g)" > "$FIXTURE/image/etc/group"
+    if PATH="$FIXTURE/bin:$PATH" HOME=$home bash "$root/bin/docker.sh" run 2> "$FIXTURE/out"; then echo 'Ran without the container user list' >&2; exit 1; fi
+    assert grep -q 'container user list is missing' "$FIXTURE/out"
+    PATH="$FIXTURE/bin:$PATH" bash "$root/bin/docker.sh" identity
+    users=$root/conf/container/passwd; groups=$root/conf/container/group
+    assert grep -Fxq "$(getent passwd "$(id -u)")" "$users"
+    assert grep -q '^_apt:x:42:' "$users"
+    refute grep -q '^imageuser:' "$users"
+    assert grep -Fxq 'staff:x:50:' "$groups"
+    assert grep -Fxq "$(getent group "$(id -g)" | cut -d: -f1):x:$(id -g):" "$groups"
+    refute grep -q '^imagegroup:' "$groups"
+    assert [ "$(grep -c ":x:$(id -g):" "$groups")" = 1 ]
+    assert [ "$(stat -c %a "$users")" = 644 ] && assert [ "$(stat -c %a "$groups")" = 644 ]
     PATH="$FIXTURE/bin:$PATH" HOME=$home bash "$root/bin/docker.sh" run
     args=$FIXTURE/docker-run
     for expected in --rm --pid host --network host "$(id -u):$(id -g)" "$(stat -c %g "$FIXTURE/docker.sock")" \
         "$root:$root" "$work:$work" "$home:$home" "$FIXTURE/docker.sock:$FIXTURE/docker.sock" \
-        /etc/passwd:/etc/passwd:ro LOCAL_RUNNER_JQ=/usr/bin/jq "local-github-runner-$(id -u)-x64" \
+        "$users:/etc/passwd:ro" "$groups:/etc/group:ro" LOCAL_RUNNER_JQ=/usr/bin/jq "local-github-runner-$(id -u)-x64" \
         local-github-runner:x64 "$root/bin/service.sh" serve; do
         assert grep -Fxq -- "$expected" "$args"
     done
+    refute grep -Fxq -- /etc/passwd:/etc/passwd:ro "$args"
     assert grep -Fxq -- "rm" "$FIXTURE/docker-rm"
     # A work directory inside the installation is mounted once.
     jq --arg work "$root" '.work_dir=$work' "$root/conf/settings.json" > "$FIXTURE/s" && mv "$FIXTURE/s" "$root/conf/settings.json"

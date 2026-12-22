@@ -520,6 +520,7 @@ install_main() {
         account_prepare_package "$runtime" || { echo 'Preparing the official Runner failed (see the error above). Run the same install command again to retry.' >&2; exit 1; }
         step 'Checking that the official Runner runs on this host'
         if [ "$runtime" = docker ]; then
+            LOCAL_RUNNER_DOCKER_USER=$account_uid:$account_gid /bin/bash "$root/bin/docker.sh" identity || { echo 'Writing the container user list failed; run the installer again after fixing the error above.' >&2; exit 1; }
             LOCAL_RUNNER_DOCKER_USER=$account_uid:$account_gid LOCAL_RUNNER_DOCKER_HOME=$account_home /bin/bash "$root/bin/docker.sh" verify
         else account_run env -i HOME="$account_home" PATH=/usr/local/bin:/usr/bin:/bin /bin/bash "$root/bin/service.sh" verify; fi
     else
@@ -527,6 +528,7 @@ install_main() {
         /bin/bash "$root/bin/service.sh" prepare || { echo 'Preparing the official Runner failed (see the error above). Run the same install command again to retry.' >&2; exit 1; }
         step 'Checking that the official Runner runs on this host'
         if [ "$runtime" = docker ]; then
+            privileged env LOCAL_RUNNER_DOCKER_USER="$(id -u):$(id -g)" /bin/bash "$root/bin/docker.sh" identity || { echo 'Writing the container user list failed; run the installer again after fixing the error above.' >&2; exit 1; }
             privileged env LOCAL_RUNNER_DOCKER_USER="$(id -u):$(id -g)" LOCAL_RUNNER_DOCKER_HOME="$HOME" /bin/bash "$root/bin/docker.sh" verify
         else
             privileged /bin/bash "$root/bin/.cache/package/bin/installdependencies.sh"
