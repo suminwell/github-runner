@@ -248,5 +248,7 @@ fi
     [ "$(docker_node_mirror global)" = https://nodejs.org/dist ]
     for arch in AMD64 ARM64; do assert grep -Eq "^ARG NODE_SHA256_$arch=[0-9a-f]{64}$" "$REPO/linux/Dockerfile"; done
     assert grep -q 'sha256sum -c -' "$REPO/linux/Dockerfile"
+    # gcc and make, as on GitHub-hosted runners; jobs build native sources with cc.
+    assert grep -Eq '^ +openssh-client .*\bbuild-essential\b' "$REPO/linux/Dockerfile"
 )
 printf 'PASS Docker mode: legacy detection, consent before changes, engine install, unit, container launcher and image build\n'

@@ -4,9 +4,10 @@ ARG BASE_IMAGE=ubuntu:22.04
 FROM ${BASE_IMAGE}
 ARG UBUNTU_MIRROR=
 ARG DOCKER_MIRROR=https://download.docker.com
-# GitHub-hosted runners ship the gh CLI and Node.js, and workflows written for them
-# expect both, so this image provides them too. Node.js is pinned by SHA-256, so any
-# mirror of the official dist directory serves the same bytes.
+# GitHub-hosted runners ship the gh CLI, Node.js and a C toolchain (gcc, make), and
+# workflows written for them expect all three, so this image provides them too.
+# Node.js is pinned by SHA-256, so any mirror of the official dist directory serves
+# the same bytes.
 ARG NODE_MIRROR=https://nodejs.org/dist
 ARG NODE_VERSION=v22.24.0
 ARG NODE_SHA256_AMD64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
@@ -19,7 +20,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         bash ca-certificates curl git git-lfs gnupg jq procps tar gzip bzip2 xz-utils zip unzip \
-        openssh-client rsync wget file python3 util-linux sudo \
+        openssh-client rsync wget file python3 util-linux sudo build-essential \
         libicu70 libkrb5-3 libssl3 liblttng-ust1 zlib1g; \
     install -m 0755 -d /etc/apt/keyrings; \
     curl -fsSL --retry 3 "$DOCKER_MIRROR/linux/ubuntu/gpg" -o /etc/apt/keyrings/docker.asc; \
@@ -42,4 +43,4 @@ RUN set -eux; \
     tar -xJf "/tmp/$node_archive" -C /usr/local --strip-components=1 --no-same-owner \
         --exclude CHANGELOG.md --exclude LICENSE --exclude README.md; \
     rm -f "/tmp/$node_archive"; \
-    gh --version; node --version; npm --version
+    gh --version; node --version; npm --version; cc --version; make --version
