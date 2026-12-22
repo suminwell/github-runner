@@ -128,14 +128,14 @@ digest=$(sha256sum /fixture/gh.tgz | awk '{print $1}')
 jq -n --arg name "gh_2.70.0_linux_$cli_arch.tar.gz" --arg digest "sha256:$digest" \
     '{tag_name:"v2.70.0",assets:[{name:$name,digest:$digest,browser_download_url:"https://fixture.invalid/gh.tgz"}]}' > /fixture/gh-release.json
 # Native job tools: a stand-in Node.js pinned in a copy of the sources, and cc and make present.
-node_version=$(sed -n 's/^ARG NODE_VERSION=//p' "$REPO/linux/Dockerfile")
+node_version=$(sed -n 's/^[0-9a-f]\{64\}  node-\(v[0-9.]*\)-linux-x64[.]tar[.]gz$/\1/p' "$REPO/node-shasums.txt")
 mkdir -p "/fixture/node/node-$node_version-linux-$arch/bin"
 printf '#!/bin/sh\necho %s\n' "$node_version" > "/fixture/node/node-$node_version-linux-$arch/bin/node"
 chmod 755 "/fixture/node/node-$node_version-linux-$arch/bin/node"
 tar -czf /fixture/node.tgz -C /fixture/node "node-$node_version-linux-$arch"
 node_sum=$(sha256sum /fixture/node.tgz | awk '{print $1}')
 cp -a "$REPO" /fixture/source
-sed -i -E "s/^ARG NODE_SHA256_(AMD64|ARM64)=.*/ARG NODE_SHA256_\1=$node_sum/" /fixture/source/linux/Dockerfile
+sed -i -E "s/^[0-9a-f]{64}(  node-$node_version-linux-$arch[.]tar[.]gz)$/$node_sum\1/" /fixture/source/node-shasums.txt
 for tool in cc make; do printf '#!/bin/sh\nexit 0\n' > "/usr/local/bin/$tool"; chmod 755 "/usr/local/bin/$tool"; done
 export LOCAL_RUNNER_SOURCE_DIR=/fixture/source
 cd /root/builds

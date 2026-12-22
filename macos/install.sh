@@ -82,6 +82,57 @@ fetch() {
     else download "$base/$1" "$2.new" 120; fi
     mv -f "$2.new" "$2"
 }
+# GitHub-hosted macOS runners ship gh, Node.js and Xcode's C toolchain (clang, make), and
+# workflows written for them call these directly. The installer puts the Node.js build
+# pinned in node-shasums.txt (the one pin list for every platform) in bin/tools/node, keeps
+# gh on the PATH (bin/tools holds the installer's copy when the system has none) and
+# installs the Xcode Command Line Tools when they are missing; the service's PATH lists
+# bin/tools/node/bin and bin/tools first.
+job_path() { printf '%s/bin/tools/node/bin:%s/bin/tools:%s\n' "$1" "$1" "$2"; }
+# Mainland China downloads Node.js from npmmirror; the SHA-256 pin keeps the bytes identical.
+tools_region() {
+    case "${LOCAL_RUNNER_REGION:-}" in cn|global) printf '%s\n' "$LOCAL_RUNNER_REGION"; return ;; esac
+    region_trace=$(curl -fsS --connect-timeout 5 --max-time 8 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || :)
+    case "$region_trace" in
+        *loc=CN*) echo cn ;;
+        *loc=*) echo global ;;
+        *) if curl -fsS --connect-timeout 5 --max-time 8 -o /dev/null https://nodejs.org/dist/ 2>/dev/null; then echo global; else echo cn; fi ;;
+    esac
+}
+install_job_node() {
+    node_archive=$(sed -n "s/^[0-9a-f]\{64\}  \(node-v[0-9][0-9.]*-darwin-$arch[.]tar[.]gz\)$/\1/p" "$root/bin/node-shasums.txt")
+    node_sum=$(awk -v name="$node_archive" '$2 == name { print $1 }' "$root/bin/node-shasums.txt")
+    node_version=${node_archive#node-}; node_version=${node_version%%-darwin-*}
+    [ -n "$node_archive" ] && [ -n "$node_sum" ] || { echo 'The Node.js pin is missing from node-shasums.txt.' >&2; return 1; }
+    [ "$("$root/bin/tools/node/bin/node" --version 2>/dev/null || :)" != "$node_version" ] || return 0
+    step "Installing Node.js $node_version for jobs"
+    if [ "$(tools_region)" = cn ]; then node_mirror=https://npmmirror.com/mirrors/node; else node_mirror=https://nodejs.org/dist; fi
+    node_staging=$(mktemp -d "$root/bin/.cache/node.XXXXXX") || return 1
+    if download "$node_mirror/$node_version/$node_archive" "$node_staging/$node_archive" \
+        && [ "$(sha256_file "$node_staging/$node_archive")" = "$node_sum" ] \
+        && mkdir "$node_staging/node" \
+        && tar -xzf "$node_staging/$node_archive" -C "$node_staging/node" --strip-components=1 \
+        && chmod -R u=rwX,go=rX "$node_staging/node"; then
+        rm -rf "$root/bin/tools/node" && mv "$node_staging/node" "$root/bin/tools/node" && rm -rf "$node_staging"
+    else
+        rm -rf "$node_staging"; echo 'Installing Node.js for jobs failed (download or SHA-256 check).' >&2; return 1
+    fi
+}
+# /usr/bin/cc and make exist even without the tools (they only prompt to install them), so
+# xcode-select decides. softwareupdate offers the tools while its marker file exists; this
+# is xcode-select --install without the dialog.
+install_job_build_tools() {
+    if xcode-select -p >/dev/null 2>&1; then return 0; fi
+    step 'Installing the Xcode Command Line Tools (clang, make) for jobs'
+    clt_marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+    touch "$clt_marker"
+    clt_label=$(softwareupdate -l 2>/dev/null | sed -n 's/^[[:space:]]*\* Label: \(Command Line Tools.*\)$/\1/p' | tail -n 1)
+    clt_status=1
+    if [ -n "$clt_label" ] && sudo softwareupdate -i "$clt_label"; then clt_status=0; fi
+    rm -f "$clt_marker"
+    if [ "$clt_status" = 0 ] && xcode-select -p >/dev/null 2>&1; then return 0; fi
+    echo 'Install the Xcode Command Line Tools with xcode-select --install, then run the installer again.' >&2; return 1
+}
 detect_architecture() {
     case "$(uname -m)" in x86_64|amd64) arch=x64 ;; arm64|aarch64) arch=arm64 ;; *) echo 'Only x64/arm64 are supported.' >&2; return 1 ;; esac
     # A Rosetta shell reports x86_64 on Apple silicon.
@@ -240,7 +291,10 @@ install_main() {
     fetch "$platform/ghr.sh" "$root/bin/ghr.sh"
     fetch "$platform/runner.sh" "$root/bin/runner.sh"
     fetch "$platform/awake.sh" "$root/bin/awake.sh"
+    fetch node-shasums.txt "$root/bin/node-shasums.txt"
     chmod 700 "$root/bin/install.sh" "$root/bin/service.sh" "$root/bin/ghr.sh" "$root/bin/runner.sh" "$root/bin/awake.sh"
+    install_job_node || { echo 'Node.js for jobs is missing; fix the error above and run the installer again.' >&2; exit 1; }
+    install_job_build_tools || exit 1
     step 'Preparing the official Runner (the first download is about 200 MB)'
     /bin/bash "$root/bin/service.sh" prepare || { echo 'Preparing the official Runner failed (see the error above). Run the same install command again to retry.' >&2; exit 1; }
     /bin/bash "$root/bin/ghr.sh" --install-command
@@ -253,7 +307,7 @@ install_main() {
     agents=$(launch_agents_dir)
     agent_definition=$agents/$service_name.plist
     step "Installing and starting $service_name in $user's login session"
-    launchd_plist "$service_name" "$user" "$HOME" "$PATH" "$root" > "$definition"
+    launchd_plist "$service_name" "$user" "$HOME" "$(job_path "$root" "$PATH")" "$root" > "$definition"
     mkdir -p "$agents"
     launchctl bootout "gui/$user_id/$service_name" 2>/dev/null || :
     install -m 644 "$definition" "$agent_definition"

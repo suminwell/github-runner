@@ -219,22 +219,18 @@ install_static_jq() {
 }
 # GitHub-hosted runners ship gh, Node.js and a C toolchain, and workflows written for them
 # call all three directly. Docker mode bakes them into the image. Native mode installs the
-# image's pinned Node.js build in bin/tools/node (the pins live only in the Dockerfile),
-# serves gh from bin/tools, and installs gcc and make with the host's package manager;
-# the service's PATH lists bin/tools/node/bin and bin/tools first.
+# Node.js build pinned in node-shasums.txt (the one pin list for every platform) in
+# bin/tools/node, serves gh from bin/tools, and installs gcc and make with the host's
+# package manager; the service's PATH lists bin/tools/node/bin and bin/tools first.
 native_job_path() { printf '%s/bin/tools/node/bin:%s/bin/tools:%s\n' "$1" "$1" "$2"; }
 install_native_node() {
-    node_version=$(sed -n 's/^ARG NODE_VERSION=//p' "$root/bin/Dockerfile")
-    case "$arch" in
-        x64) node_sum=$(sed -n 's/^ARG NODE_SHA256_AMD64=//p' "$root/bin/Dockerfile") ;;
-        *) node_sum=$(sed -n 's/^ARG NODE_SHA256_ARM64=//p' "$root/bin/Dockerfile") ;;
-    esac
-    printf '%s' "$node_version" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+$' && printf '%s' "$node_sum" | grep -Eq '^[0-9a-f]{64}$' \
-        || { echo 'The Node.js pin is missing from the Dockerfile.' >&2; return 1; }
+    node_archive=$(sed -n "s/^[0-9a-f]\{64\}  \(node-v[0-9][0-9.]*-linux-$arch[.]tar[.]gz\)$/\1/p" "$root/bin/node-shasums.txt")
+    node_sum=$(awk -v name="$node_archive" '$2 == name { print $1 }' "$root/bin/node-shasums.txt")
+    node_version=${node_archive#node-}; node_version=${node_version%%-linux-*}
+    [ -n "$node_archive" ] && [ -n "$node_sum" ] || { echo 'The Node.js pin is missing from node-shasums.txt.' >&2; return 1; }
     [ "$("$root/bin/tools/node/bin/node" --version 2>/dev/null || :)" != "$node_version" ] || return 0
     step "Installing Node.js $node_version for jobs"
     node_mirror=$(bash -c '. "$1" && docker_node_mirror "$(docker_region)"' sh "$root/bin/docker.sh") || return 1
-    node_archive=node-$node_version-linux-$arch.tar.gz
     # Jobs can write bin/.cache under a root installation; verify and unpack where they cannot.
     node_cache=$root/bin/.cache; if $root_install; then node_cache=$root/conf; fi
     node_staging=$(mktemp -d "$node_cache/node.XXXXXX") || return 1
@@ -509,6 +505,7 @@ install_main() {
     fetch 'windows/awake.ps1' "$root/bin/awake.ps1"
     fetch linux/docker.sh "$root/bin/docker.sh"
     fetch linux/Dockerfile "$root/bin/Dockerfile"
+    fetch node-shasums.txt "$root/bin/node-shasums.txt"
     chmod 700 "$root/bin/install.sh" "$root/bin/service.sh" "$root/bin/ghr.sh" "$root/bin/runner.sh" "$root/bin/docker.sh"
     if [ "$runtime" = docker ]; then
         step 'Building the Docker mode image'

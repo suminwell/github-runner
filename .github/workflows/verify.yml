@@ -69,6 +69,7 @@ jobs:
         shell: powershell
         run: |
           ./.test/install-retry.ps1
+          ./.test/job-tools.ps1
           ./.test/uninstall-recovery.ps1
           ./.test/status.ps1
           ./.test/awake.ps1

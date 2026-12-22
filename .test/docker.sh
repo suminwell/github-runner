@@ -255,6 +255,7 @@ fi
     . "$REPO/linux/docker.sh"
     DOCKER_ROOT=$FIXTURE/build-root; DOCKER_ARCH=x64
     command mkdir -p "$DOCKER_ROOT/bin"; cp "$REPO/linux/Dockerfile" "$DOCKER_ROOT/bin/Dockerfile"
+    cp "$REPO/node-shasums.txt" "$DOCKER_ROOT/bin/node-shasums.txt"
     timeout() { shift; "$@"; }
     docker() { [ "$1" != build ] || printf '%s\n' "$@" > "$FIXTURE/docker-build"; }
     for region in cn global; do
@@ -265,7 +266,16 @@ fi
     done
     [ "$(docker_node_mirror cn)" = https://npmmirror.com/mirrors/node ]
     [ "$(docker_node_mirror global)" = https://nodejs.org/dist ]
-    for arch in AMD64 ARM64; do assert grep -Eq "^ARG NODE_SHA256_$arch=[0-9a-f]{64}$" "$REPO/linux/Dockerfile"; done
+    # node-shasums.txt is the pin list; the build passes its Linux entries and the
+    # Dockerfile's defaults (for direct builds) mirror them.
+    version=$(sed -n 's/^[0-9a-f]\{64\}  node-\(v[0-9.]*\)-linux-x64[.]tar[.]gz$/\1/p' "$REPO/node-shasums.txt")
+    amd64=$(awk '$2 ~ /-linux-x64[.]tar[.]gz$/ { print $1 }' "$REPO/node-shasums.txt")
+    arm64=$(awk '$2 ~ /-linux-arm64[.]tar[.]gz$/ { print $1 }' "$REPO/node-shasums.txt")
+    for value in "NODE_VERSION=$version" "NODE_SHA256_AMD64=$amd64" "NODE_SHA256_ARM64=$arm64"; do
+        assert grep -Fxq "$value" "$FIXTURE/docker-build"
+        assert grep -Fxq "ARG $value" "$REPO/linux/Dockerfile"
+    done
+    assert [ "$(grep -Ec '^[0-9a-f]{64}  node-'"$version"'-(linux|darwin)-(x64|arm64)[.]tar[.]gz$|^[0-9a-f]{64}  node-'"$version"'-win-(x64|arm64)[.]zip$' "$REPO/node-shasums.txt")" = 6 ]
     assert grep -q 'sha256sum -c -' "$REPO/linux/Dockerfile"
     # gcc and make, as on GitHub-hosted runners; jobs build native sources with cc.
     assert grep -Eq '^ +openssh-client .*\bbuild-essential\b' "$REPO/linux/Dockerfile"

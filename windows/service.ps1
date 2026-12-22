@@ -515,6 +515,15 @@ function Set-JobHome {
     $env:TEMP = $temporary; $env:TMP = $temporary
     $env:GRADLE_USER_HOME = Join-Path $jobHome '.gradle'; $env:ANDROID_USER_HOME = Join-Path $jobHome '.android'
     $env:NUGET_PACKAGES = Join-Path $jobHome '.nuget\packages'
+    $env:PATH = Get-JobPath $script:Root $env:PATH
+}
+# Job tools from install.ps1 (Node.js, gh.exe, MinGW-w64 gcc) come first on the jobs' PATH,
+# as on GitHub-hosted runners; entries already present are not repeated.
+function Get-JobPath([string]$Root, [string]$Path) {
+    $tools = Join-Path $Root 'bin\tools'
+    $first = @((Join-Path $tools 'node'), $tools, (Join-Path $tools 'mingw64\bin'))
+    $rest = @($Path -split ';' | Where-Object { $_ -and $first -notcontains $_.TrimEnd('\') })
+    return (@($first) + $rest) -join ';'
 }
 function Invoke-Supervisor {
     if (Test-Path (Join-Path $script:Root 'conf\stopped')) { return }

@@ -7,7 +7,8 @@ ARG DOCKER_MIRROR=https://download.docker.com
 # GitHub-hosted runners ship the gh CLI, Node.js and a C toolchain (gcc, make), and
 # workflows written for them expect all three, so this image provides them too.
 # Node.js is pinned by SHA-256, so any mirror of the official dist directory serves
-# the same bytes. Native mode installs the same build: install.sh reads these pins.
+# the same bytes. node-shasums.txt pins every platform's build; docker.sh passes its Linux
+# entries, and these defaults mirror them for direct builds (.test/docker.sh checks).
 ARG NODE_MIRROR=https://nodejs.org/dist
 ARG NODE_VERSION=v22.24.0
 ARG NODE_SHA256_AMD64=041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463

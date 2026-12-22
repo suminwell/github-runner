@@ -49,7 +49,11 @@ root 安装目录及其父目录必须由 root 拥有，且其他用户不能写
 
 Linux 需要 systemd、glibc、Bash、curl、tar、util-linux 的 `flock`，不支持 Alpine；只有 `yum` 的系统（CentOS 7）缺少 `jq` 时，安装器下载固定 SHA-256 的官方静态 jq 1.8.1 到 `bin/tools/`；macOS 使用系统 Bash 3.2、launchd、`shlock`；Windows 使用 Windows PowerShell 5.1 和任务计划程序。无需 Python 或 C# 服务宿主。
 
-**job 常用工具（与 GitHub 托管 Runner 一致）**：GitHub 托管 Runner 自带 `gh`、Node.js 和 C 编译工具（gcc、make），workflow 往往直接调用。Docker 模式把它们装在镜像里；原生模式下安装器把镜像同一个固定版本的 Node.js 22（版本和 SHA-256 只在 `linux/Dockerfile` 里定义，中国大陆从 npmmirror 下载）装到 `bin/tools/node`，`gh` 使用 `bin/tools` 里的副本，缺少 `cc` 或 `make` 时用系统包管理器安装（apt 装 `build-essential`，dnf/yum 装 `gcc gcc-c++ make`）。服务的 PATH 把 `bin/tools/node/bin` 和 `bin/tools` 放在最前面，job 用到的版本与 Docker 模式相同，系统里已有的 node 不受影响。卸载时删除 `bin/` 下的工具，包管理器装的编译工具保留。
+**job 常用工具（与 GitHub 托管 Runner 一致）**：GitHub 托管 Runner 自带 `gh`、Node.js 22 和 C 编译工具，workflow 往往直接调用，所以各平台都提供这三样。Node.js 的版本和 SHA-256 只在仓库根目录的 `node-shasums.txt` 里定义（官方 SHASUMS256 中 Linux、macOS、Windows 各两种架构的原始行），中国大陆从 npmmirror 下载，内容与官方一致。服务把下面的工具目录放在 job 的 PATH 最前面，系统里已有的同名工具不受影响；卸载时删除 `bin/` 下的工具。
+- Linux Docker 模式：装在镜像里（`gh`、Node.js、`build-essential`）。
+- Linux 原生模式：Node.js 装到 `bin/tools/node`，`gh` 使用 `bin/tools` 里的副本，缺少 `cc` 或 `make` 时用系统包管理器安装（apt 装 `build-essential`，dnf/yum 装 `gcc gcc-c++ make`，卸载时保留）。
+- macOS：Node.js 装到 `bin/tools/node`，`gh` 来自系统或 `bin/tools`；没有 Xcode Command Line Tools 时用 `softwareupdate` 安装（clang、make，需要 sudo），失败时提示运行 `xcode-select --install`。
+- Windows：Node.js 装到 `bin\tools\node`，`gh.exe` 在 `bin\tools`；x64 上安装固定 SHA-256 的 WinLibs MinGW-w64 gcc 14.2.0（UCRT，与托管镜像的 gcc 版本相同，约 250 MB）到 `bin\tools\mingw64`，提供 `gcc`、`g++`、`mingw32-make`。托管镜像另带的 Visual Studio（MSVC）体积数 GB，不自动安装。
 
 ## Linux：job 的 Docker 与 sudo 权限
 

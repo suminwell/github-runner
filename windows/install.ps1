@@ -13,6 +13,77 @@ function Grant-ServiceWrite([string]$Directory) {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-19')), 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
     $item.SetAccessControl($acl)
 }
+# GitHub-hosted Windows runners ship gh, Node.js and MinGW-w64 gcc, and workflows written
+# for them call these directly. Node.js is the build pinned in node-shasums.txt (the one pin
+# list for every platform), gcc the WinLibs build of the GCC release the hosted image
+# carries; both are checked by SHA-256 and go to bin\tools next to gh.exe, which service.ps1
+# lists first on the jobs' PATH. A pin file inside each tool records what is installed.
+$script:MinGwUrl = 'https://github.com/brechtsanders/winlibs_mingw/releases/download/14.2.0posix-19.1.1-12.0.0-ucrt-r2/winlibs-x86_64-posix-seh-gcc-14.2.0-mingw-w64ucrt-12.0.0-r2.zip'
+$script:MinGwSha256 = 'd41933cef13113018418d7b596319c2ed59a567395bbb87afe27a171e111d553'
+$script:ToolPinFile = '.local-github-runner-pin'
+# Mainland China downloads Node.js from npmmirror; the SHA-256 pin keeps the bytes identical.
+function Get-ToolRegion {
+    if ($env:LOCAL_RUNNER_REGION -eq 'cn' -or $env:LOCAL_RUNNER_REGION -eq 'global') { return $env:LOCAL_RUNNER_REGION }
+    $trace = ''
+    try { $trace = [string](Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 'https://www.cloudflare.com/cdn-cgi/trace').Content } catch {}
+    if ($trace -match 'loc=CN') { return 'cn' }
+    if ($trace -match 'loc=') { return 'global' }
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 -Method Head 'https://nodejs.org/dist/' | Out-Null; return 'global' } catch { return 'cn' }
+}
+# Downloads to the Administrator's temporary directory, which jobs (LocalService) cannot
+# write, verifies the archive, and replaces Destination with the archive's Inner folder.
+function Install-VerifiedArchive([string]$Url, [string]$Sha256, [string]$Destination, [string]$Inner) {
+    $previousProgress = $ProgressPreference; $ProgressPreference = 'SilentlyContinue'
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('local-github-runner-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temporary | Out-Null
+    try {
+        $archive = Join-Path $temporary 'archive.zip'
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 $Url -OutFile $archive
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Sha256) { throw "SHA-256 mismatch: $Url" }
+        $unpacked = Join-Path $temporary 'unpacked'
+        New-Item -ItemType Directory -Path $unpacked | Out-Null
+        # The system tar unpacks thousands of files much faster than Expand-Archive.
+        $tar = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\tar.exe' } else { '' }
+        if ($tar -and (Test-Path -LiteralPath $tar)) { & $tar -xf $archive -C $unpacked; if ($LASTEXITCODE -ne 0) { throw "Cannot unpack $Url" } }
+        else { Expand-Archive -LiteralPath $archive -DestinationPath $unpacked }
+        $source = Join-Path $unpacked $Inner
+        if (-not (Test-Path -LiteralPath $source -PathType Container)) { throw "Unexpected archive layout: $Url" }
+        Set-Content -LiteralPath (Join-Path $source $script:ToolPinFile) -Value $Sha256 -Encoding ASCII
+        if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force }
+        Move-Item -LiteralPath $source -Destination $Destination
+        # A move keeps the temporary directory's Administrator-only ACL; inherit the
+        # installation's instead, which lets LocalService read and run the tool.
+        if ($env:OS -eq 'Windows_NT') {
+            & (Join-Path $env:SystemRoot 'System32\icacls.exe') $Destination /reset /T /C /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Cannot reset permissions on $Destination" }
+        }
+    } finally {
+        $ProgressPreference = $previousProgress
+        Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+function Test-ToolPin([string]$Directory, [string]$Sha256) {
+    $pin = Join-Path $Directory $script:ToolPinFile
+    return (Test-Path -LiteralPath $pin) -and ((Get-Content -LiteralPath $pin -TotalCount 1).Trim() -eq $Sha256)
+}
+function Install-JobNode([string]$Bin, [string]$Arch) {
+    $pattern = '^([0-9a-f]{64})  (node-(v\d+\.\d+\.\d+)-win-' + $Arch + ')\.zip$'
+    $line = @(Get-Content -Encoding UTF8 -LiteralPath (Join-Path $Bin 'node-shasums.txt') | Where-Object { $_ -match $pattern }) | Select-Object -First 1
+    if (-not ($line -and $line -match $pattern)) { throw 'The Node.js pin is missing from node-shasums.txt.' }
+    $sum = $Matches[1]; $name = $Matches[2]; $version = $Matches[3]
+    $destination = Join-Path $Bin 'tools\node'
+    if (Test-ToolPin $destination $sum) { return }
+    Write-Step "Installing Node.js $version for jobs"
+    $mirror = if ((Get-ToolRegion) -eq 'cn') { 'https://npmmirror.com/mirrors/node' } else { 'https://nodejs.org/dist' }
+    Install-VerifiedArchive "$mirror/$version/$name.zip" $sum $destination $name
+}
+function Install-JobToolchain([string]$Bin, [string]$Arch) {
+    if ($Arch -ne 'x64') { Write-Host 'No pinned MinGW-w64 build for Windows on Arm; jobs get no gcc.'; return }
+    $destination = Join-Path $Bin 'tools\mingw64'
+    if (Test-ToolPin $destination $script:MinGwSha256) { return }
+    Write-Step 'Installing the C toolchain (MinGW-w64 gcc 14.2.0, about 250 MB) for jobs'
+    Install-VerifiedArchive $script:MinGwUrl $script:MinGwSha256 $destination 'mingw64'
+}
 function Initialize-InstallSettings([string]$InstallRoot, [string]$Arch) {
     $path = Join-Path $InstallRoot 'conf\settings.json'
     if (Test-Path -LiteralPath $path) { return }
@@ -189,6 +260,9 @@ Get-SourceFile 'windows/service.ps1' (Join-Path $bin 'service.ps1')
 Get-SourceFile 'windows/ghr.ps1' (Join-Path $bin 'ghr.ps1')
 Get-SourceFile 'windows/runner.ps1' (Join-Path $bin 'runner.ps1')
 Get-SourceFile 'windows/awake.ps1' (Join-Path $bin 'awake.ps1')
+Get-SourceFile 'node-shasums.txt' (Join-Path $bin 'node-shasums.txt')
+Install-JobNode $bin $arch
+Install-JobToolchain $bin $arch
 Write-Step 'Preparing the official Runner (the first download is about 200 MB)'
 & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bin 'service.ps1') -Mode Prepare
 if ($LASTEXITCODE -ne 0) { throw 'Runner preparation failed.' }

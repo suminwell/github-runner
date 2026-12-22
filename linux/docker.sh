@@ -240,12 +240,19 @@ docker_build() {
     ubuntu_mirror=${LOCAL_RUNNER_UBUNTU_MIRROR:-}
     [ -n "$ubuntu_mirror" ] || [ "$region" != cn ] || ubuntu_mirror=http://mirrors.aliyun.com
     image=local-github-runner:$DOCKER_ARCH
+    # node-shasums.txt pins Node.js for every platform; pass its Linux entries to the image.
+    pins=$DOCKER_ROOT/bin/node-shasums.txt; node_args=()
+    if [ -f "$pins" ]; then
+        node_args=(--build-arg "NODE_VERSION=$(sed -n 's/^[0-9a-f]\{64\}  node-\(v[0-9][0-9.]*\)-linux-x64[.]tar[.]gz$/\1/p' "$pins")"
+            --build-arg "NODE_SHA256_AMD64=$(awk '$2 ~ /-linux-x64[.]tar[.]gz$/ { print $1 }' "$pins")"
+            --build-arg "NODE_SHA256_ARM64=$(awk '$2 ~ /-linux-arm64[.]tar[.]gz$/ { print $1 }' "$pins")")
+    fi
     context=$(mktemp -d) || return 1
     cp "$DOCKER_ROOT/bin/Dockerfile" "$context/Dockerfile" || { rm -rf "$context"; return 1; }
     if ! docker build --pull=false --label io.github.suminwell.github-runner=1 \
         --build-arg "BASE_IMAGE=$base" --build-arg "UBUNTU_MIRROR=$ubuntu_mirror" \
         --build-arg "DOCKER_MIRROR=$(docker_package_mirror "$region")" \
-        --build-arg "NODE_MIRROR=$(docker_node_mirror "$region")" -t "$image" "$context" >&2; then
+        --build-arg "NODE_MIRROR=$(docker_node_mirror "$region")" ${node_args[@]+"${node_args[@]}"} -t "$image" "$context" >&2; then
         rm -rf "$context"; return 1
     fi
     rm -rf "$context"
