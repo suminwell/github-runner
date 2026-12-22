@@ -27,7 +27,8 @@ case "$1" in
     start|restart)
         user=$(sed -n 's/^User=//p' "/etc/systemd/system/$2")
         root=$(sed -n 's/^WorkingDirectory=//p' "/etc/systemd/system/$2")
-        runuser -u "$user" -- env -i HOME=/var/lib/github-runner/home PATH=/usr/local/bin:/usr/bin:/bin \
+        path=$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "/etc/systemd/system/$2")
+        runuser -u "$user" -- env -i HOME=/var/lib/github-runner/home PATH="${path:-/usr/local/bin:/usr/bin:/bin}" \
             /bin/bash "$root/bin/service.sh" > /fixture/manager-output 2>&1 &
         echo "$!" > /fixture/launcher.pid
         touch /fixture/active ;;
@@ -66,6 +67,7 @@ case "$url" in
     https://api.github.com/repos/cli/cli/releases/latest) cp /fixture/gh-release.json "$destination" ;;
     https://fixture.invalid/gh.tgz) cp /fixture/gh.tgz "$destination" ;;
     https://fixture.invalid/runner.tgz) cp /fixture/runner.tgz "$destination" ;;
+    https://nodejs.org/dist/*|https://npmmirror.com/mirrors/node/*) printf '%s\n' "$url" >> /fixture/node-downloads; cp /fixture/node.tgz "$destination" ;;
     *) exit 94 ;;
 esac
 MOCK
@@ -104,6 +106,7 @@ set -eu
 work=$(jq -r .workFolder .runner)
 mkdir -p "$work/demo/demo"
 printf '%s\n' "$HOME" "${GRADLE_USER_HOME:-}" "${ANDROID_USER_HOME:-}" > "$work/demo/demo/job-home"
+printf '%s\n' "$(command -v node || echo missing)" "$(command -v gh || echo missing)" > "$work/demo/demo/job-tools"
 id -u > "$work/demo/demo/job-uid"
 trap 'exit 0' TERM INT
 while :; do sleep 1 & wait "$!" || :; done
@@ -124,7 +127,17 @@ cli_arch=$arch; [ "$arch" != x64 ] || cli_arch=amd64
 digest=$(sha256sum /fixture/gh.tgz | awk '{print $1}')
 jq -n --arg name "gh_2.70.0_linux_$cli_arch.tar.gz" --arg digest "sha256:$digest" \
     '{tag_name:"v2.70.0",assets:[{name:$name,digest:$digest,browser_download_url:"https://fixture.invalid/gh.tgz"}]}' > /fixture/gh-release.json
-export LOCAL_RUNNER_SOURCE_DIR=$REPO
+# Native job tools: a stand-in Node.js pinned in a copy of the sources, and cc and make present.
+node_version=$(sed -n 's/^ARG NODE_VERSION=//p' "$REPO/linux/Dockerfile")
+mkdir -p "/fixture/node/node-$node_version-linux-$arch/bin"
+printf '#!/bin/sh\necho %s\n' "$node_version" > "/fixture/node/node-$node_version-linux-$arch/bin/node"
+chmod 755 "/fixture/node/node-$node_version-linux-$arch/bin/node"
+tar -czf /fixture/node.tgz -C /fixture/node "node-$node_version-linux-$arch"
+node_sum=$(sha256sum /fixture/node.tgz | awk '{print $1}')
+cp -a "$REPO" /fixture/source
+sed -i -E "s/^ARG NODE_SHA256_(AMD64|ARM64)=.*/ARG NODE_SHA256_\1=$node_sum/" /fixture/source/linux/Dockerfile
+for tool in cc make; do printf '#!/bin/sh\nexit 0\n' > "/usr/local/bin/$tool"; chmod 755 "/usr/local/bin/$tool"; done
+export LOCAL_RUNNER_SOURCE_DIR=/fixture/source
 cd /root/builds
 touch /fixture/cancel-login
 result=0; sh "$REPO/install.sh" </dev/null > /fixture/first-output 2>&1 || result=$?
@@ -158,6 +171,12 @@ assert test "$(cat /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/j
 # Jobs keep their home and build caches with the runners, off the system disk.
 assert test "$(cat /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-home)" = "$(printf '%s\n' /root/builds/runners/.home /root/builds/runners/.home/.gradle /root/builds/runners/.home/.android)"
 assert test -d /root/builds/runners/.home
+# Native mode: jobs find the pinned Node.js and gh in bin/tools ahead of the system PATH.
+assert grep -Fxq "Environment=\"PATH=$root/bin/tools/node/bin:$root/bin/tools:/usr/local/bin:/usr/bin:/bin\"" "/etc/systemd/system/local-github-runner-$uid-$arch.service"
+assert test "$(cat /root/builds/jobs/fixture-org/local-linux-$arch-1/demo/demo/job-tools)" = "$(printf '%s\n' "$root/bin/tools/node/bin/node" "$root/bin/tools/gh")"
+assert test "$(runuser -u ghrunner -- "$root/bin/tools/node/bin/node")" = "$node_version"
+assert test -s /fixture/node-downloads
+if runuser -u ghrunner -- test -w "$root/bin/tools/node/bin/node"; then echo 'Runner can modify the job Node.js' >&2; exit 1; fi
 assert test ! -d /root/retry/jobs
 assert test "$(ps -p "$(head -n 1 "$root/conf/runtime/manager.pid")" -o uid= | tr -d ' ')" = "$uid"
 for protected in "$root/bin/ghr.sh" "$root/bin/account.sh" "$root/conf/settings.json" "$root/conf/github-token"; do

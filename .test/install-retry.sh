@@ -15,6 +15,9 @@ export LOCAL_RUNNER_HOME="$INSTALL_HOME"
 uname() { case "$1" in -s) if [ "$INSTALL_PLATFORM" = linux ]; then echo Linux; else echo Darwin; fi ;; *) echo fixture ;; esac; }
 detect_architecture() { arch=x64; }
 check_linux_host() { :; }
+# Job tools have their own test (.test/native-tools.sh); retries here start after them.
+install_native_node() { :; }
+install_native_build_tools() { :; }
 is_wsl() { return 1; }
 id() { if [ "$1" = -u ]; then echo 1001; else /usr/bin/id "$@"; fi; }
 flock() { return 99; }
