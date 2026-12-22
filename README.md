@@ -49,6 +49,8 @@ root 安装目录及其父目录必须由 root 拥有，且其他用户不能写
 
 Linux 需要 systemd、glibc、Bash、curl、tar、util-linux 的 `flock`，不支持 Alpine；只有 `yum` 的系统（CentOS 7）缺少 `jq` 时，安装器下载固定 SHA-256 的官方静态 jq 1.8.1 到 `bin/tools/`；macOS 使用系统 Bash 3.2、launchd、`shlock`；Windows 使用 Windows PowerShell 5.1 和任务计划程序。无需 Python 或 C# 服务宿主。
 
+**job 常用工具（与 GitHub 托管 Runner 一致）**：GitHub 托管 Runner 自带 `gh`、Node.js 和 C 编译工具（gcc、make），workflow 往往直接调用。Docker 模式把它们装在镜像里；原生模式下安装器把镜像同一个固定版本的 Node.js 22（版本和 SHA-256 只在 `linux/Dockerfile` 里定义，中国大陆从 npmmirror 下载）装到 `bin/tools/node`，`gh` 使用 `bin/tools` 里的副本，缺少 `cc` 或 `make` 时用系统包管理器安装（apt 装 `build-essential`，dnf/yum 装 `gcc gcc-c++ make`）。服务的 PATH 把 `bin/tools/node/bin` 和 `bin/tools` 放在最前面，job 用到的版本与 Docker 模式相同，系统里已有的 node 不受影响。卸载时删除 `bin/` 下的工具，包管理器装的编译工具保留。
+
 ## Linux：job 的 Docker 与 sudo 权限
 
 **Docker（默认开启）**：原生模式下，如果安装时检测到 Docker 守护进程，并且 `/var/run/docker.sock` 属于专用组（通常是 `docker`），服务单元会加入 `SupplementaryGroups=<该组>`，job 里 `docker version`、`docker build` 等可以直接使用宿主机 Docker，与 Docker 模式一致。套接字属组是 `root`，或 Docker 已安装但守护进程未运行时，安装输出会说明原因；先装 ghr、后装 Docker 的，装好 Docker 后重新执行一次安装命令即可。不需要时用 `LOCAL_RUNNER_DOCKER_ACCESS=no` 重新安装，服务单元就不再带这个组；之后重复安装沿用该选择，设为 `yes` 可重新开启。Docker 模式本身依赖宿主机 Docker，不能关闭。
